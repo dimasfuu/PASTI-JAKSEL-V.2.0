@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PASTI JAKSEL - Pelayanan Anjungan Statistik Terpadu BPS Jakarta Selatan</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/theme.css" />
+  <link rel="stylesheet" href="css/kiosk.css" />
+</head>
+<body class="kiosk-page">
+  <div class="kiosk-bg-orb orb-1"></div>
+  <div class="kiosk-bg-orb orb-2"></div>
+
+  <!-- Top Ribbon Header -->
+  <header class="top-ribbon">
+    <div class="ribbon-inner">
+      <div class="brand-wrap" id="brand-header"></div>
+
+      <div class="ribbon-right">
+        <div class="clock-box">
+          <div class="clock-time" id="ribbon-clock">--:--:-- WIB</div>
+          <div class="clock-date" id="ribbon-date">-</div>
+        </div>
+        <div class="ribbon-actions">
+          <button type="button" class="btn-compact" id="btn-open-login" title="Login Petugas Pelayanan">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+              <polyline points="10 17 15 12 10 7" />
+              <line x1="15" y1="12" x2="3" y2="12" />
+            </svg>
+            <span>Login</span>
+          </button>
+
+          <button type="button" class="btn-compact btn-extend" id="btn-extend-display" title="Buka / Extend Layar Antrian ke Monitor Kedua">
+            <span class="status-dot" id="display-status-dot"></span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="20" height="14" rx="2" />
+              <line x1="8" y1="21" x2="16" y2="21" />
+              <line x1="12" y1="17" x2="12" y2="21" />
+            </svg>
+            <span>Extend Layar</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Kiosk Content -->
+  <main class="kiosk-main">
+    <section class="kiosk-hero">
+      <div>
+        <div class="hero-badge">Anjungan Mandiri Pengunjung &bull; Loket 1</div>
+        <h1>Silakan Pilih Layanan untuk Mencetak Nomor Antrian</h1>
+        <p>Sentuh salah satu dari 3 pilihan layanan statistik di bawah ini, lalu tekan tombol cetak nomor antrian.</p>
+      </div>
+      <div class="hero-live-pill">
+        <div class="hero-live-item">
+          <div class="hero-live-label">Sedang Dilayani</div>
+          <div class="hero-live-value green" id="hero-serving-code">---</div>
+        </div>
+        <div class="hero-live-divider"></div>
+        <div class="hero-live-item">
+          <div class="hero-live-label">Antrian Menunggu</div>
+          <div class="hero-live-value" id="hero-waiting-total">0</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3 Main Service Selection Buttons -->
+    <section class="services-grid" aria-label="Pilihan Layanan Statistik">
+      <button type="button" class="service-card" data-service="A" id="card-service-A">
+        <span class="selected-check" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12" />
+          </svg>
+        </span>
+        <div class="service-card-top">
+          <span class="service-letter">A</span>
+          <span class="service-icon-box" id="icon-service-A"></span>
+        </div>
+        <div class="service-body">
+          <h2>A. Perpustakaan Digital</h2>
+          <p>Akses publikasi resmi, tabel statistik, dan koleksi pustaka digital BPS Jakarta Selatan.</p>
+        </div>
+        <div class="service-footer">
+          <div class="next-preview">
+            <span class="next-preview-label">Nomor Berikutnya</span>
+            <span class="next-preview-num" id="next-A">A-001</span>
+          </div>
+          <span class="waiting-chip" id="wait-A">0 menunggu</span>
+        </div>
+      </button>
+
+      <button type="button" class="service-card" data-service="B" id="card-service-B">
+        <span class="selected-check" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12" />
+          </svg>
+        </span>
+        <div class="service-card-top">
+          <span class="service-letter">B</span>
+          <span class="service-icon-box" id="icon-service-B"></span>
+        </div>
+        <div class="service-body">
+          <h2>B. Konsultasi Statistik</h2>
+          <p>Konsultasi kebutuhan data sektoral, metodologi survei, dan analisis indikator statistik.</p>
+        </div>
+        <div class="service-footer">
+          <div class="next-preview">
+            <span class="next-preview-label">Nomor Berikutnya</span>
+            <span class="next-preview-num" id="next-B">B-001</span>
+          </div>
+          <span class="waiting-chip" id="wait-B">0 menunggu</span>
+        </div>
+      </button>
+
+      <button type="button" class="service-card" data-service="C" id="card-service-C">
+        <span class="selected-check" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12" />
+          </svg>
+        </span>
+        <div class="service-card-top">
+          <span class="service-letter">C</span>
+          <span class="service-icon-box" id="icon-service-C"></span>
+        </div>
+        <div class="service-body">
+          <h2>C. Rekomendasi Kegiatan Statistik</h2>
+          <p>Pengajuan dan pendampingan rekomendasi penyelenggaraan kegiatan statistik (Romantik BPS).</p>
+        </div>
+        <div class="service-footer">
+          <div class="next-preview">
+            <span class="next-preview-label">Nomor Berikutnya</span>
+            <span class="next-preview-num" id="next-C">C-001</span>
+          </div>
+          <span class="waiting-chip" id="wait-C">0 menunggu</span>
+        </div>
+      </button>
+    </section>
+
+    <!-- Bottom Print Action Bar -->
+    <section class="print-bar">
+      <div class="selected-summary">
+        <div class="selected-summary-badge" id="selected-badge">?</div>
+        <div class="selected-summary-text">
+          <div class="label">Layanan Dipilih</div>
+          <div class="value" id="selected-label">Belum ada layanan dipilih &mdash; pilih A, B, atau C</div>
+        </div>
+      </div>
+
+      <button type="button" class="btn-print-ticket" id="btn-print-ticket" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="6 9 6 2 18 2 18 9" />
+          <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+          <rect x="6" y="14" width="12" height="8" />
+        </svg>
+        <span>CETAK NOMOR ANTRIAN</span>
+      </button>
+    </section>
+  </main>
+
+  <!-- Ticket Confirmation Modal -->
+  <div class="modal-backdrop" id="ticket-modal" aria-hidden="true">
+    <div class="modal-card ticket-modal-card" role="dialog" aria-modal="true" aria-labelledby="ticket-modal-title">
+      <div class="modal-header">
+        <h3 id="ticket-modal-title">Tiket Antrian Digital Anda</h3>
+        <button type="button" class="modal-close" id="btn-close-ticket" aria-label="Tutup">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="ticket-preview-box">
+          <div class="ticket-preview-org">PASTI JAKSEL &bull; BPS JAKARTA SELATAN</div>
+          <div class="ticket-preview-num" id="modal-ticket-code">A-001</div>
+          <div class="ticket-preview-service" id="modal-ticket-service">Perpustakaan Digital</div>
+          <div class="ticket-preview-meta" id="modal-ticket-meta">
+            Tujuan: LOKET 1 &bull; Antrian di depan: 0
+          </div>
+          <div class="ticket-qr-wrap">
+            <div class="ticket-qr-svg" id="modal-ticket-qr"></div>
+            <div class="ticket-qr-caption">
+              Scan QR Code untuk pantau antrian, isi buku tamu &amp; penilaian pelayanan
+            </div>
+            <div class="ticket-qr-links">
+              <a href="visitor.html" target="_blank" rel="noopener" class="ticket-qr-link" id="modal-visitor-link">
+                Buka Laman Pengunjung
+              </a>
+            </div>
+          </div>
+        </div>
+        <div class="ticket-modal-actions">
+          <button type="button" class="btn-secondary" id="btn-print-counter">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 6 2 18 2 18 9" />
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+              <rect x="6" y="14" width="12" height="8" />
+            </svg>
+            <span>Cetak Tiket di Counter</span>
+          </button>
+          <button type="button" class="btn-primary" id="btn-done-ticket">Selesai</button>
+        </div>
+        <div class="ticket-countdown" id="ticket-countdown">Menutup otomatis dalam 6 detik...</div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="ticker-bar">
+    <div class="ticker-label">Jam Pelayanan</div>
+    <div class="ticker-track">
+      <span class="ticker-text" id="kiosk-running-text">
+        Jam Pelayanan Operasional PST BPS Jakarta Selatan: Senin - Kamis 08.00 - 15.30 WIB, Jumat 08.00 - 16.00 WIB • Antrian otomatis direset setiap hari pukul 17.00 WIB.
+      </span>
+    </div>
+  </footer>
+
+  <!-- Hidden Thermal Print Receipt Area -->
+  <div id="ticket-print-area" aria-hidden="true"></div>
+
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="js/logo.js"></script>
+  <script src="js/qrcode.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/kiosk.js"></script>
+  <script src="js/chatbot.js"></script>
+</body>
+</html>

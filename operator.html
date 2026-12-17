@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Menu Operator - PASTI JAKSEL BPS Jakarta Selatan</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/theme.css" />
+  <link rel="stylesheet" href="css/operator.css" />
+</head>
+<body class="operator-page">
+  <header class="top-ribbon">
+    <div class="ribbon-inner">
+      <div class="brand-wrap" id="brand-header"></div>
+
+      <div class="ribbon-right">
+        <div class="clock-box">
+          <div class="clock-time" id="ribbon-clock">--:--:-- WIB</div>
+          <div class="clock-date" id="ribbon-date">-</div>
+        </div>
+        <div class="ribbon-actions">
+          <a href="index.html" class="btn-compact">Halaman Kiosk</a>
+          <button type="button" class="btn-compact btn-extend" id="btn-open-display">Buka Layar Antrian</button>
+          <a href="admin.html" class="btn-compact" id="btn-switch-admin" style="display: none;">Menu Admin</a>
+          <button type="button" class="btn-compact" id="btn-logout" style="display: none;">Logout</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Operator Login Gate -->
+  <section class="op-login-gate" id="op-login-gate" style="display: none;">
+    <div class="op-login-box">
+      <div class="modal-header">
+        <h3>Login Menu Operator PASTI JAKSEL</h3>
+      </div>
+      <form class="modal-body" id="op-login-form">
+        <div class="form-hint">
+          Masuk dengan akun Operator atau Multi-Role:<br />
+          &bull; Operator: <strong>operator1</strong> / <strong>operator123</strong><br />
+          &bull; Multi-Role: <strong>supervisor</strong> / <strong>bpsjaksel</strong>
+        </div>
+        <div class="form-error" id="op-login-error"></div>
+        <div class="form-group">
+          <label for="op-username">Username</label>
+          <input type="text" id="op-username" class="form-control" placeholder="operator1" required />
+        </div>
+        <div class="form-group">
+          <label for="op-password">Kata Sandi</label>
+          <input type="password" id="op-password" class="form-control" placeholder="Masukkan kata sandi" required />
+        </div>
+        <button type="submit" class="btn-primary" style="width: 100%;">Masuk ke Menu Operator</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Main Operator Workspace -->
+  <main class="op-main" id="op-workspace" style="display: none;">
+    <nav class="op-tabs" aria-label="Menu Operator">
+      <div class="op-tab-buttons">
+        <button type="button" class="op-tab-btn active" data-tab="dashboard" id="op-tab-btn-dashboard">Dashboard</button>
+        <button type="button" class="op-tab-btn" data-tab="antrian" id="op-tab-btn-antrian">Antrian &amp; Pelayanan</button>
+        <button type="button" class="op-tab-btn" data-tab="penilaian" id="op-tab-btn-penilaian">Penilaian Layanan</button>
+      </div>
+      <div class="op-user-pill" id="op-user-badge">Operator: -</div>
+    </nav>
+
+    <!-- Tab 1: Dashboard -->
+    <section class="tab-panel active" id="tab-dashboard">
+      <div class="duty-strip">
+        <div class="duty-strip-left">
+          Petugas Piket Hari Ini: <strong id="dash-duty-officers">-</strong>
+        </div>
+        <div class="duty-strip-right" id="dash-reset-info">Reset Antrian Otomatis: Pukul 17.00 WIB</div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card green">
+          <div class="kpi-label">Terlayani Hari Ini</div>
+          <div class="kpi-value" id="kpi-today-served">0</div>
+          <div class="kpi-sub">Pengunjung selesai dilayani</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Menunggu Saat Ini</div>
+          <div class="kpi-value" id="kpi-waiting-now">0</div>
+          <div class="kpi-sub">Antrian aktif Loket 1</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Total 7 Hari Terakhir</div>
+          <div class="kpi-value" id="kpi-week-total">0</div>
+          <div class="kpi-sub">Akumulasi mingguan</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Rata-rata Lama Layanan</div>
+          <div class="kpi-value" id="kpi-avg-duration">00:00</div>
+          <div class="kpi-sub">Durasi per pengunjung</div>
+        </div>
+        <div class="kpi-card green">
+          <div class="kpi-label">Indeks Kepuasan</div>
+          <div class="kpi-value" id="kpi-avg-rating">0.00 / 5</div>
+          <div class="kpi-sub" id="kpi-rating-count">0 responden</div>
+        </div>
+      </div>
+
+      <div class="charts-2col">
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>Pengunjung Terlayani Hari Ini (Per Layanan)</h2>
+            <button type="button" class="btn-compact btn-download-chart" data-chart="today-services" title="Unduh Data CSV">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Unduh CSV</span>
+            </button>
+          </div>
+          <div class="panel-body">
+            <div class="vbar-chart" id="chart-today-services"></div>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>Ringkasan Pengunjung 1 Minggu Terakhir</h2>
+            <button type="button" class="btn-compact btn-download-chart" data-chart="weekly-trend" title="Unduh Data CSV">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Unduh CSV</span>
+            </button>
+          </div>
+          <div class="panel-body">
+            <div class="line-chart-wrap" id="chart-weekly-trend"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="charts-4col">
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>Pengunjung Berdasarkan Jenis Keperluan</h2>
+            <button type="button" class="btn-compact btn-download-chart" data-chart="by-purpose" title="Unduh Data CSV">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Unduh CSV</span>
+            </button>
+          </div>
+          <div class="panel-body"><div class="hbar-list" id="chart-by-purpose"></div></div>
+        </div>
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>Pengunjung Berdasarkan Jenis Kelamin</h2>
+            <button type="button" class="btn-compact btn-download-chart" data-chart="by-gender" title="Unduh Data CSV">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Unduh CSV</span>
+            </button>
+          </div>
+          <div class="panel-body"><div class="hbar-list" id="chart-by-gender"></div></div>
+        </div>
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>Pengunjung Berdasarkan Pekerjaan</h2>
+            <button type="button" class="btn-compact btn-download-chart" data-chart="by-occupation" title="Unduh Data CSV">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Unduh CSV</span>
+            </button>
+          </div>
+          <div class="panel-body"><div class="hbar-list" id="chart-by-occupation"></div></div>
+        </div>
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>Pengunjung Berdasarkan Kelompok Usia</h2>
+            <button type="button" class="btn-compact btn-download-chart" data-chart="by-age" title="Unduh Data CSV">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Unduh CSV</span>
+            </button>
+          </div>
+          <div class="panel-body"><div class="hbar-list" id="chart-by-age"></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Antrian & Pelayanan (Biodata Gate + Sound) -->
+    <section class="tab-panel" id="tab-antrian">
+      <div class="loket-control-bar">
+        <div class="loket-serving-info">
+          <div>
+            <div style="font-size: 0.72rem; font-weight: 800; text-transform: uppercase; color: var(--text-soft);">Sedang Dilayani &bull; Loket 1</div>
+            <div class="loket-serving-code" id="op-serving-code">---</div>
+          </div>
+          <div class="loket-serving-meta">
+            <div><strong id="op-serving-visitor">Belum ada pengunjung dipanggil</strong></div>
+            <div style="color: var(--green-dark); font-weight: 700;" id="op-serving-purpose">-</div>
+            <div style="color: var(--text-muted); font-size: 0.82rem;">Lama Layanan: <strong id="op-serving-timer">00:00</strong></div>
+          </div>
+        </div>
+
+        <div class="loket-action-group">
+          <button type="button" class="btn-primary" id="btn-op-complete-next">
+            Selesai &amp; Panggil Antrian Selanjutnya
+          </button>
+          <button type="button" class="btn-secondary" id="btn-op-recall">Panggil Ulang (Suara)</button>
+          <button type="button" class="btn-secondary" id="btn-op-complete-only">Selesai Layanan</button>
+          <button type="button" class="btn-compact" id="btn-op-refresh-queue">Refresh Biodata</button>
+        </div>
+      </div>
+
+      <div class="ai-voice-bar" aria-label="Pengaturan Panggilan Suara AI">
+        <div class="ai-voice-status-wrap">
+          <span class="ai-voice-dot" id="op-voice-dot"></span>
+          <span class="ai-voice-badge">Suara AI Bahasa Indonesia</span>
+          <span class="ai-voice-status-text" id="op-voice-status">Siap memanggil</span>
+        </div>
+        <div class="ai-voice-controls">
+          <label for="op-ai-voice-select" class="ai-voice-label">Pilihan Suara:</label>
+          <select id="op-ai-voice-select" class="form-control ai-voice-select">
+            <option value="id-ID-GadisNeural">Gadis (AI Wanita • Indonesia)</option>
+            <option value="id-ID-ArdiNeural">Ardi (AI Pria • Indonesia)</option>
+          </select>
+          <button type="button" class="btn-compact" id="btn-op-test-voice">Uji Suara AI</button>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2>Tabel Antrian Pengunjung Hari Ini</h2>
+          <span style="font-size: 0.8rem; font-weight: 700; color: var(--text-muted);">
+            Pengunjung wajib mengisi biodata buku tamu sebelum dipanggil ke Loket 1
+          </span>
+        </div>
+        <div class="panel-body">
+          <div class="table-wrap">
+            <table class="op-table">
+              <thead>
+                <tr>
+                  <th>Nomor Antrian</th>
+                  <th>Nama Pengunjung</th>
+                  <th>Keperluan</th>
+                  <th>Status Biodata</th>
+                  <th>Posisi Pelayanan</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="op-queue-tbody">
+                <tr><td colspan="6" style="text-align:center; padding:24px; color:var(--text-soft);">Belum ada antrian hari ini.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: Penilaian Layanan (Date Filter + Rows per Page Pagination) -->
+    <section class="tab-panel" id="tab-penilaian">
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2>Hasil Penilaian Layanan Per Pengunjung</h2>
+          <span class="badge green" id="op-rating-summary-pill">Rata-rata: 0.00 / 5.00</span>
+        </div>
+        <div class="panel-body">
+          <div class="filter-bar">
+            <div class="filter-field">
+              <label for="op-rate-from">Dari Tanggal</label>
+              <input type="date" id="op-rate-from" class="form-control" />
+            </div>
+            <div class="filter-field">
+              <label for="op-rate-to">Sampai Tanggal</label>
+              <input type="date" id="op-rate-to" class="form-control" />
+            </div>
+            <div class="filter-field" style="min-width: 190px; flex: 1;">
+              <label for="op-rate-q">Cari Nama / Tiket / Komentar</label>
+              <input type="text" id="op-rate-q" class="form-control" placeholder="Kata kunci..." />
+            </div>
+            <div class="filter-field">
+              <label for="op-rate-size">Baris / Halaman</label>
+              <select id="op-rate-size" class="form-control">
+                <option value="5">5 baris</option>
+                <option value="10" selected>10 baris</option>
+                <option value="25">25 baris</option>
+                <option value="50">50 baris</option>
+              </select>
+            </div>
+            <button type="button" class="btn-primary" id="btn-op-filter-ratings" style="padding: 11px 18px;">Terapkan Filter</button>
+            <button type="button" class="btn-secondary" id="btn-op-reset-filter" style="padding: 11px 14px;">Semua</button>
+          </div>
+
+          <div class="table-wrap">
+            <table class="op-table">
+              <thead>
+                <tr>
+                  <th>Waktu</th>
+                  <th>Antrian</th>
+                  <th>Nama Pengunjung</th>
+                  <th>Petugas</th>
+                  <th>Skor Rata-rata</th>
+                  <th>Komentar / Masukan</th>
+                </tr>
+              </thead>
+              <tbody id="op-ratings-tbody">
+                <tr><td colspan="6" style="text-align:center; padding:24px; color:var(--text-soft);">Memuat hasil penilaian...</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="pagination-bar">
+            <div style="font-size: 0.84rem; font-weight: 700; color: var(--text-muted);" id="op-rate-page-info">
+              Menampilkan 0 data
+            </div>
+            <div style="display: flex; gap: 8px;">
+              <button type="button" class="btn-compact" id="btn-op-prev-page">Sebelumnya</button>
+              <button type="button" class="btn-compact" id="btn-op-next-page">Berikutnya</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="js/logo.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/operator.js"></script>
+  <script src="js/chatbot.js"></script>
+</body>
+</html>

@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Login Petugas - PASTI JAKSEL BPS Jakarta Selatan</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/theme.css" />
+  <style>
+    body.login-page {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    .login-main {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 18px;
+    }
+    .login-card {
+      width: 100%;
+      max-width: 460px;
+      background: #ffffff;
+      border: 2px solid var(--blue-border);
+      border-radius: 22px;
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+    }
+  </style>
+</head>
+<body class="login-page">
+  <header class="top-ribbon">
+    <div class="ribbon-inner">
+      <div class="brand-wrap" id="brand-header"></div>
+      <div class="ribbon-right">
+        <div class="clock-box">
+          <div class="clock-time" id="ribbon-clock">--:--:-- WIB</div>
+          <div class="clock-date" id="ribbon-date">-</div>
+        </div>
+        <div class="ribbon-actions">
+          <a href="index.html" class="btn-compact">&larr; Kembali ke Kiosk</a>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="login-main">
+    <section class="login-card">
+      <div class="modal-header">
+        <h3>Login Sistem PASTI JAKSEL</h3>
+      </div>
+      <form class="modal-body" id="login-form">
+        <div class="form-hint">
+          <strong>Akun Demo (Admin / Operator / Multi-Role):</strong><br />
+          &bull; Admin: <strong>admin</strong> / <strong>admin123</strong><br />
+          &bull; Operator: <strong>operator1</strong> / <strong>operator123</strong><br />
+          &bull; Multi-Role (Admin &amp; Operator): <strong>supervisor</strong> / <strong>bpsjaksel</strong>
+        </div>
+        <div class="form-error" id="login-error"></div>
+        <div class="form-group">
+          <label for="login-username">Username</label>
+          <input type="text" id="login-username" class="form-control" placeholder="Masukkan username" autocomplete="username" required autofocus />
+        </div>
+        <div class="form-group">
+          <label for="login-password">Kata Sandi</label>
+          <input type="password" id="login-password" class="form-control" placeholder="Masukkan kata sandi" autocomplete="current-password" required />
+        </div>
+        <button type="submit" class="btn-primary" id="btn-login-submit" style="width: 100%;">Masuk</button>
+      </form>
+    </section>
+  </main>
+
+  <script src="js/logo.js"></script>
+  <script src="js/store.js"></script>
+  <script>
+    (function () {
+      "use strict";
+      var Brand = window.PastiBrand;
+      var Auth = window.PastiAuth;
+
+      Brand.renderTopBrand(document.getElementById("brand-header"));
+
+      var clockEl = document.getElementById("ribbon-clock");
+      var dateEl = document.getElementById("ribbon-date");
+      function updateClock() {
+        var now = new Date();
+        if (clockEl) clockEl.textContent = Brand.formatClockWIB(now);
+        if (dateEl) dateEl.textContent = Brand.formatDateID(now);
+      }
+      updateClock();
+      setInterval(updateClock, 1000);
+
+      function redirectByRole(session) {
+        var roles = (session && session.roles) || ["operator"];
+        if (roles.indexOf("operator") !== -1) {
+          Auth.setActiveRole("operator");
+          window.location.href = "operator.html";
+          return;
+        }
+        Auth.setActiveRole("admin");
+        window.location.href = "admin.html";
+      }
+
+      if (Auth.isAuthenticated()) {
+        var active = Auth.getActiveRole();
+        if (active === "admin" && Auth.hasRole("admin")) {
+          window.location.href = "admin.html";
+          return;
+        }
+        redirectByRole(Auth.getSession());
+        return;
+      }
+
+      var form = document.getElementById("login-form");
+      var errorEl = document.getElementById("login-error");
+      var submitBtn = document.getElementById("btn-login-submit");
+      var usernameEl = document.getElementById("login-username");
+      var passwordEl = document.getElementById("login-password");
+
+      form.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        errorEl.classList.remove("show");
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Memeriksa...";
+        Auth.loginAsync(usernameEl.value, passwordEl.value).then(function (res) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Masuk";
+          if (!res.ok) {
+            errorEl.textContent = res.message;
+            errorEl.classList.add("show");
+            return;
+          }
+          redirectByRole(res.session);
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

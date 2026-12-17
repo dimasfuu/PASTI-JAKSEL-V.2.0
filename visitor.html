@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pantauan Antrian Pengunjung - PASTI JAKSEL BPS Jakarta Selatan</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/theme.css" />
+  <link rel="stylesheet" href="css/visitor.css" />
+</head>
+<body class="visitor-page">
+  <header class="top-ribbon">
+    <div class="ribbon-inner">
+      <div class="brand-wrap" id="brand-header"></div>
+      <div class="ribbon-right">
+        <div class="clock-box">
+          <div class="clock-time" id="ribbon-clock">--:--:-- WIB</div>
+          <div class="clock-date" id="ribbon-date">-</div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="visitor-main">
+    <!-- Personal Ticket Banner (shown when ?ticket= is provided) -->
+    <section class="my-ticket-banner" id="my-ticket-banner" style="display: none;">
+      <div class="my-ticket-left">
+        <div class="my-ticket-code" id="my-ticket-code">---</div>
+        <div>
+          <div class="my-ticket-title">Nomor Antrian Anda</div>
+          <div class="my-ticket-service" id="my-ticket-service">-</div>
+        </div>
+      </div>
+      <div class="my-ticket-status" id="my-ticket-status">Menunggu</div>
+    </section>
+
+    <!-- Queue Status Mirror (No Promo Video) -->
+    <section class="visitor-loket-card">
+      <div class="visitor-loket-top">
+        <div class="visitor-loket-badge" id="visitor-loket-name">LOKET 1</div>
+        <div class="visitor-loket-sub" id="visitor-loket-sub">Pelayanan Statistik Terpadu</div>
+      </div>
+
+      <div class="visitor-serving-box">
+        <div class="visitor-serving-label">Nomor Antrian Sedang Dilayani</div>
+        <div class="visitor-serving-number idle" id="visitor-serving-number">---</div>
+        <div class="visitor-serving-pill" id="visitor-serving-service">Siap Melayani Pengunjung</div>
+      </div>
+
+      <div class="visitor-meta-grid">
+        <div class="visitor-meta-box">
+          <div class="visitor-meta-title">
+            <span class="live-dot" id="visitor-live-dot"></span>
+            <span>Lama Layanan</span>
+          </div>
+          <div class="visitor-duration-val" id="visitor-duration">00:00</div>
+        </div>
+
+        <div class="visitor-meta-box green">
+          <div class="visitor-meta-title">Petugas Pelayanan Hari Ini</div>
+          <div class="visitor-officer-row">
+            <div class="visitor-officer-avatars" id="visitor-officer-avatars" style="display: none;"></div>
+            <div style="min-width: 0;">
+              <div class="visitor-officer-name" id="visitor-officer-name">-</div>
+              <div class="visitor-officer-role" id="visitor-officer-role">Petugas Pelayanan Statistik Terpadu</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Waiting Queue Counts -->
+    <section class="visitor-wait-strip" aria-label="Sisa Antrian Menunggu">
+      <div class="visitor-wait-card">
+        <div class="visitor-wait-label">
+          <strong>Layanan A</strong>
+          Perpustakaan Digital
+        </div>
+        <div class="visitor-wait-count" id="vis-wait-A">0</div>
+      </div>
+      <div class="visitor-wait-card">
+        <div class="visitor-wait-label">
+          <strong>Layanan B</strong>
+          Konsultasi Statistik
+        </div>
+        <div class="visitor-wait-count" id="vis-wait-B">0</div>
+      </div>
+      <div class="visitor-wait-card">
+        <div class="visitor-wait-label">
+          <strong>Layanan C</strong>
+          Rekomendasi Statistik
+        </div>
+        <div class="visitor-wait-count" id="vis-wait-C">0</div>
+      </div>
+    </section>
+
+    <!-- Bottom Links: Buku Tamu & Penilaian Pelayanan -->
+    <section class="visitor-actions-section">
+      <h2 class="visitor-actions-title">Layanan Pengunjung PST BPS Jakarta Selatan</h2>
+      <div class="visitor-actions-grid">
+        <a href="buku-tamu.html" class="visitor-action-card" id="link-buku-tamu">
+          <div class="action-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+              <line x1="9" y1="7" x2="16" y2="7" />
+              <line x1="9" y1="11" x2="14" y2="11" />
+            </svg>
+          </div>
+          <div class="action-text">
+            <strong>Isi Buku Tamu Pengunjung</strong>
+            <span>Lengkapi data diri, keperluan kunjungan, dan tanda tangan digital.</span>
+            <span class="done-pill" id="badge-guestbook-done" style="display: none;">Sudah Diisi</span>
+          </div>
+        </a>
+
+        <a href="penilaian.html" class="visitor-action-card green" id="link-penilaian">
+          <div class="action-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+            </svg>
+          </div>
+          <div class="action-text">
+            <strong>Penilaian Pelayanan PST</strong>
+            <span>Berikan penilaian Anda terhadap kualitas layanan dan petugas kami.</span>
+            <span class="done-pill" id="badge-rating-done" style="display: none;">Sudah Dinilai</span>
+          </div>
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="ticker-bar">
+    <div class="ticker-label">Jam Pelayanan</div>
+    <div class="ticker-track">
+      <span class="ticker-text" id="visitor-running-text">
+        Jam Pelayanan Operasional PST BPS Jakarta Selatan: Senin - Kamis 08.00 - 15.30 WIB, Jumat 08.00 - 16.00 WIB • Antrian otomatis direset setiap hari pukul 17.00 WIB.
+      </span>
+    </div>
+  </footer>
+
+  <script src="js/logo.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/visitor.js"></script>
+  <script src="js/chatbot.js"></script>
+</body>
+</html>

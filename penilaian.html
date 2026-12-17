@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Penilaian Pelayanan - PASTI JAKSEL BPS Jakarta Selatan</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/theme.css" />
+  <link rel="stylesheet" href="css/visitor.css" />
+</head>
+<body class="visitor-page">
+  <header class="top-ribbon">
+    <div class="ribbon-inner">
+      <div class="brand-wrap" id="brand-header"></div>
+      <div class="ribbon-right">
+        <div class="ribbon-actions">
+          <a href="visitor.html" class="btn-compact" id="btn-back-visitor">
+            <span>&larr; Kembali ke Antrian</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="visitor-main">
+    <section class="form-card">
+      <div class="form-card-header">
+        <h1>Penilaian Kualitas Pelayanan PST</h1>
+        <p>Masukan Anda sangat berarti untuk meningkatkan kualitas Pelayanan Statistik Terpadu BPS Jakarta Selatan.</p>
+      </div>
+
+      <form class="form-card-body" id="rating-form" novalidate>
+        <div class="form-error" id="rating-error"></div>
+
+        <div class="form-group">
+          <label for="rating-visitor-name">Nama Pengunjung (Opsional)</label>
+          <input type="text" id="rating-visitor-name" class="form-control" placeholder="Nama Anda (opsional)" />
+        </div>
+
+        <div class="indicator-list" id="indicator-list">
+          <div style="padding: 18px; text-align: center; color: var(--text-soft);">Memuat indikator penilaian...</div>
+        </div>
+
+        <div class="form-group">
+          <label for="rating-comment">Saran / Masukan Tambahan (Opsional)</label>
+          <textarea id="rating-comment" class="form-control" rows="2" placeholder="Tuliskan kritik, saran, atau apresiasi Anda..."></textarea>
+        </div>
+
+        <button type="submit" class="btn-primary" id="btn-submit-rating" style="width: 100%;">
+          Kirim Penilaian Pelayanan
+        </button>
+      </form>
+    </section>
+  </main>
+
+  <!-- Success Modal -->
+  <div class="modal-backdrop" id="rating-success-modal" aria-hidden="true">
+    <div class="modal-card">
+      <div class="success-box">
+        <div class="success-icon">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12" />
+          </svg>
+        </div>
+        <h3>Terima Kasih atas Penilaian Anda</h3>
+        <p id="rating-success-countdown">Penilaian berhasil disimpan. Kembali ke halaman pantauan antrian dalam 2 detik...</p>
+        <a href="visitor.html" class="btn-primary" id="btn-rating-return-now" style="text-decoration: none; width: 100%;">Kembali Sekarang</a>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/logo.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/penilaian.js"></script>
+  <script src="js/chatbot.js"></script>
+</body>
+</html>

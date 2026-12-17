@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Buku Tamu Pengunjung - PASTI JAKSEL BPS Jakarta Selatan</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/theme.css" />
+  <link rel="stylesheet" href="css/visitor.css" />
+</head>
+<body class="visitor-page">
+  <header class="top-ribbon">
+    <div class="ribbon-inner">
+      <div class="brand-wrap" id="brand-header"></div>
+      <div class="ribbon-right">
+        <div class="ribbon-actions">
+          <a href="visitor.html" class="btn-compact" id="btn-back-visitor">
+            <span>&larr; Kembali ke Antrian</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="visitor-main">
+    <section class="form-card">
+      <div class="form-card-header">
+        <h1>Buku Tamu Pengunjung PST</h1>
+        <p>Silakan lengkapi data kunjungan Anda di Pelayanan Anjungan Statistik Terpadu BPS Jakarta Selatan.</p>
+      </div>
+
+      <form class="form-card-body" id="guestbook-form" novalidate>
+        <div class="form-error" id="gb-error"></div>
+
+        <div class="form-group" id="gb-ticket-wrap" style="display: none;">
+          <label>Nomor Antrian</label>
+          <input type="text" id="gb-ticket" class="form-control" readonly />
+        </div>
+
+        <div class="form-group">
+          <label for="gb-fullname">Nama Lengkap <span class="required-star">*</span></label>
+          <input type="text" id="gb-fullname" class="form-control" placeholder="Masukkan nama lengkap Anda" required />
+        </div>
+
+        <div class="form-group">
+          <label for="gb-whatsapp">Nomor WhatsApp Aktif <span class="required-star">*</span></label>
+          <input type="tel" id="gb-whatsapp" class="form-control" placeholder="Contoh: 081234567890" required />
+        </div>
+
+        <div class="form-group">
+          <label for="gb-address">Alamat / Instansi <span class="required-star">*</span></label>
+          <textarea id="gb-address" class="form-control" rows="2" placeholder="Masukkan alamat domisili atau nama instansi" required></textarea>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;">
+          <div class="form-group">
+            <label for="gb-gender">Jenis Kelamin <span class="required-star">*</span></label>
+            <select id="gb-gender" class="form-control" required>
+              <option value="">-- Pilih --</option>
+              <option value="Laki-laki">Laki-laki</option>
+              <option value="Perempuan">Perempuan</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="gb-age">Usia (Tahun) <span class="required-star">*</span></label>
+            <input type="number" id="gb-age" class="form-control" placeholder="Contoh: 25" min="10" max="100" required />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="gb-occupation">Pekerjaan Saat Ini <span class="required-star">*</span></label>
+          <select id="gb-occupation" class="form-control" required>
+            <option value="">-- Pilih Pekerjaan --</option>
+            <option value="Pelajar/Mahasiswa">Pelajar/Mahasiswa</option>
+            <option value="Ibu Rumah Tangga">Ibu Rumah Tangga</option>
+            <option value="Wiraswasta">Wiraswasta</option>
+            <option value="Pegawai Swasta">Pegawai Swasta</option>
+            <option value="ASN/Polri/TNI">ASN/Polri/TNI</option>
+            <option value="Peneliti/Akademisi">Peneliti/Akademisi</option>
+            <option value="Lainnya">Lainnya</option>
+          </select>
+        </div>
+
+        <div class="form-group" id="gb-occupation-other-wrap" style="display: none;">
+          <label for="gb-occupation-other">Sebutkan Pekerjaan Lainnya <span class="required-star">*</span></label>
+          <input type="text" id="gb-occupation-other" class="form-control" placeholder="Tuliskan pekerjaan Anda" />
+        </div>
+
+        <div class="form-group">
+          <label for="gb-purpose">Jenis Keperluan <span class="required-star">*</span></label>
+          <select id="gb-purpose" class="form-control" required>
+            <option value="">-- Pilih Jenis Keperluan --</option>
+            <option value="Perpustakaan Digital">Perpustakaan Digital</option>
+            <option value="Konsultasi Statistik">Konsultasi Statistik</option>
+            <option value="Rekomendasi Kegiatan Statistik">Rekomendasi Kegiatan Statistik</option>
+            <option value="Permintaan Data Mikro / Publikasi">Permintaan Data Mikro / Publikasi</option>
+            <option value="Lainnya">Lainnya</option>
+          </select>
+        </div>
+
+        <div class="form-group" id="gb-purpose-other-wrap" style="display: none;">
+          <label for="gb-purpose-other">Sebutkan Keperluan Lainnya <span class="required-star">*</span></label>
+          <input type="text" id="gb-purpose-other" class="form-control" placeholder="Tuliskan jenis keperluan Anda" />
+        </div>
+
+        <div class="form-group">
+          <label>Tanda Tangan Digital <span class="required-star">*</span></label>
+          <div class="signature-box">
+            <canvas id="signature-canvas" class="signature-canvas"></canvas>
+            <div class="signature-toolbar">
+              <span>Gunakan jari atau mouse untuk menandatangani di area kotak.</span>
+              <button type="button" class="btn-compact" id="btn-clear-signature">Hapus Tanda Tangan</button>
+            </div>
+          </div>
+        </div>
+
+        <button type="submit" class="btn-primary" id="btn-submit-gb" style="width: 100%;">
+          Kirim Buku Tamu
+        </button>
+      </form>
+    </section>
+  </main>
+
+  <!-- Success Modal -->
+  <div class="modal-backdrop" id="gb-success-modal" aria-hidden="true">
+    <div class="modal-card">
+      <div class="success-box">
+        <div class="success-icon">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12" />
+          </svg>
+        </div>
+        <h3>Buku Tamu Berhasil Dikirim</h3>
+        <p id="gb-success-countdown">Terima kasih atas kunjungan Anda. Kembali ke halaman pantauan antrian dalam 2 detik...</p>
+        <a href="visitor.html" class="btn-primary" id="btn-gb-return-now" style="text-decoration: none; width: 100%;">Kembali Sekarang</a>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/logo.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/buku-tamu.js"></script>
+  <script src="js/chatbot.js"></script>
+</body>
+</html>

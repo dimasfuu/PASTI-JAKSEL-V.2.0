@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Layar Antrian - PASTI JAKSEL BPS Jakarta Selatan</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/theme.css" />
+  <link rel="stylesheet" href="css/display.css" />
+</head>
+<body class="display-page">
+  <header class="top-ribbon">
+    <div class="ribbon-inner">
+      <div class="brand-wrap" id="brand-header"></div>
+
+      <div class="ribbon-right">
+        <div class="clock-box">
+          <div class="clock-time" id="ribbon-clock">--:--:-- WIB</div>
+          <div class="clock-date" id="ribbon-date">-</div>
+        </div>
+        <div class="ribbon-actions">
+          <button type="button" class="btn-compact" id="btn-toggle-sound" title="Aktifkan / Matikan Suara Panggilan">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+            </svg>
+            <span id="sound-label">Aktifkan Suara</span>
+          </button>
+
+          <button type="button" class="btn-compact btn-extend" id="btn-fullscreen" title="Mode Layar Penuh">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 3 21 3 21 9" />
+              <polyline points="9 21 3 21 3 15" />
+              <line x1="21" y1="3" x2="14" y2="10" />
+              <line x1="3" y1="21" x2="10" y2="14" />
+            </svg>
+            <span>Layar Penuh</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="display-main">
+    <!-- Left Column: Active Queue + Duration + Loket 1 + Officer Today -->
+    <section class="queue-panel">
+      <div class="loket-card" id="loket-card">
+        <div class="loket-top-row">
+          <div class="loket-badge" id="display-loket-name">LOKET 1</div>
+          <div class="loket-sub-tag" id="display-loket-sub">Pelayanan Statistik Terpadu</div>
+        </div>
+
+        <div class="serving-center">
+          <div class="serving-label">Nomor Antrian Sedang Dilayani</div>
+          <div class="serving-number idle" id="display-serving-number">---</div>
+          <div class="serving-service-pill" id="display-serving-service">Menunggu Panggilan Antrian</div>
+        </div>
+
+        <div class="loket-meta-grid">
+          <div class="meta-box">
+            <div class="meta-title">
+              <span class="live-dot" id="duration-live-dot"></span>
+              <span>Lama Layanan</span>
+            </div>
+            <div class="duration-value" id="display-duration">00:00</div>
+          </div>
+
+          <div class="meta-box green-box">
+            <div class="meta-title">
+              <span>Petugas Pelayanan Hari Ini</span>
+            </div>
+            <div class="officer-meta-row">
+              <div class="officer-avatar-strip" id="display-officer-avatars" style="display: none;"></div>
+              <div style="min-width: 0;">
+                <div class="officer-name" id="display-officer-name">-</div>
+                <div class="officer-role" id="display-officer-role">Petugas Pelayanan Statistik Terpadu</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Waiting Counts by Service -->
+      <div class="waiting-strip" aria-label="Ringkasan Antrian Menunggu">
+        <div class="wait-item">
+          <div class="wait-item-name">
+            <strong>Layanan A</strong>
+            Perpustakaan Digital
+          </div>
+          <div class="wait-item-count" id="disp-wait-A">0</div>
+        </div>
+        <div class="wait-item">
+          <div class="wait-item-name">
+            <strong>Layanan B</strong>
+            Konsultasi Statistik
+          </div>
+          <div class="wait-item-count" id="disp-wait-B">0</div>
+        </div>
+        <div class="wait-item">
+          <div class="wait-item-name">
+            <strong>Layanan C</strong>
+            Rekomendasi Statistik
+          </div>
+          <div class="wait-item-count" id="disp-wait-C">0</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Column: Promotional Video Space -->
+    <section class="promo-panel">
+      <div class="promo-header">
+        <div class="promo-title-badge">
+          <span class="pill">Informasi PST</span>
+          <span>Video Promosi Layanan Statistik</span>
+        </div>
+        <div style="font-size: 0.78rem; font-weight: 700; color: var(--text-soft);" id="promo-mode-label">
+          Promosi Layanan BPS Jakarta Selatan
+        </div>
+      </div>
+
+      <div class="promo-stage" id="promo-stage">
+        <!-- Populated dynamically by js/display.js -->
+      </div>
+    </section>
+  </main>
+
+  <footer class="ticker-bar">
+    <div class="ticker-label">Info PST</div>
+    <div class="ticker-track">
+      <span class="ticker-text" id="display-running-text">
+        Selamat datang di PASTI JAKSEL - Pelayanan Anjungan Statistik Terpadu BPS Jakarta Selatan.
+      </span>
+    </div>
+  </footer>
+
+  <script src="js/logo.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/display.js"></script>
+</body>
+</html>

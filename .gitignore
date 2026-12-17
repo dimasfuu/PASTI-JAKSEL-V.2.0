@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+data/pasti_jaksel.db
+data/pasti_jaksel.db-journal
+data/pasti_jaksel.db-wal
+data/pasti_jaksel.db-shm
+data/tts_cache/
+*.tmp
+*.log
+.DS_Store
+Thumbs.db

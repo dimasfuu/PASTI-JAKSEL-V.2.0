@@ -1,0 +1,1862 @@
+"""Local HTTP server + SQLite REST API + Excel (openpyxl) support for PASTI JAKSEL."""
+
+import asyncio
+import base64
+import calendar
+import csv
+from datetime import datetime, timedelta
+import hashlib
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import io
+import json
+import mimetypes
+import os
+import re
+import socket
+import sqlite3
+import sys
+import threading
+import time
+from urllib.parse import parse_qs, urlparse
+
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+try:
+    import edge_tts
+    EDGE_TTS_AVAILABLE = True
+except Exception:
+    edge_tts = None
+    EDGE_TTS_AVAILABLE = False
+
+try:
+    import requests as http_requests
+except Exception:
+    http_requests = None
+
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(ROOT_DIR, "data")
+DB_PATH = os.path.join(DATA_DIR, "pasti_jaksel.db")
+TTS_CACHE_DIR = os.path.join(DATA_DIR, "tts_cache")
+
+AI_TTS_VOICES = [
+    {"id": "id-ID-GadisNeural", "label": "Gadis (AI Wanita • Bahasa Indonesia)", "gender": "female"},
+    {"id": "id-ID-ArdiNeural", "label": "Ardi (AI Pria • Bahasa Indonesia)", "gender": "male"},
+]
+ALLOWED_TTS_VOICE_IDS = {v["id"] for v in AI_TTS_VOICES}
+DEFAULT_TTS_VOICE = "id-ID-GadisNeural"
+
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("video/mp4", ".mp4")
+mimetypes.add_type("video/webm", ".webm")
+
+DB_LOCK = threading.Lock()
+SERVER_PORT = 8080
+
+DEFAULT_RUNNING_TEXT = (
+    "Jam Pelayanan Operasional PST BPS Jakarta Selatan: Senin - Kamis 08.00 - 15.30 WIB, "
+    "Jumat 08.00 - 16.00 WIB (Istirahat 12.00 - 13.00 WIB) • Antrian otomatis direset setiap hari pukul 17.00 WIB • "
+    "Layanan Perpustakaan Digital, Konsultasi Statistik, dan Rekomendasi Kegiatan Statistik GRATIS & Bebas Pungutan."
+)
+
+DEFAULT_INDICATORS = [
+    (1, "Kecepatan & Ketepatan Pelayanan", "Waktu tunggu dan penyelesaian layanan sesuai standar.", 1),
+    (2, "Keramahan & Profesionalisme Petugas", "Sikap ramah, sopan, dan tanggap dalam melayani pengunjung.", 1),
+    (3, "Kejelasan Informasi & Kualitas Data", "Data dan penjelasan statistik yang diberikan mudah dipahami dan akurat.", 1),
+    (4, "Kenyamanan Sarana & Fasilitas PST", "Kebersihan, kenyamanan ruang tunggu, dan kelengkapan anjungan.", 1),
+    (5, "Transparansi & Bebas Pungutan", "Seluruh layanan diberikan secara transparan dan bebas dari pungutan.", 1),
+]
+
+DEFAULT_USERS = [
+    ("admin", "admin123", "Drs. Hendra Wijaya, M.Si.", "197504121998031001", "hendra.wijaya@bps.go.id", json.dumps(["admin"]), 1),
+    ("operator1", "operator123", "Siti Rahmawati, S.ST.", "199208152014122001", "siti.rahmawati@bps.go.id", json.dumps(["operator"]), 1),
+    ("operator2", "operator123", "Budi Santoso, S.ST.", "199103212014121002", "budi.santoso@bps.go.id", json.dumps(["operator"]), 1),
+    ("supervisor", "bpsjaksel", "Rina Kusuma, M.Stat.", "198811042011012003", "rina.kusuma@bps.go.id", json.dumps(["admin", "operator"]), 1),
+    ("petugas", "bpsjaksel", "Ahmad Fauzi, S.ST.", "199405192017011001", "ahmad.fauzi@bps.go.id", json.dumps(["admin", "operator"]), 1),
+]
+
+DEFAULT_OFFICERS = [
+    ("Siti Rahmawati, S.ST.", "199208152014122001", "siti.rahmawati@bps.go.id", "Statistisi Ahli Pertama", "081211112201", json.dumps(["operator"])),
+    ("Budi Santoso, S.ST.", "199103212014121002", "budi.santoso@bps.go.id", "Statistisi Ahli Muda", "081211112202", json.dumps(["operator"])),
+    ("Rina Kusuma, M.Stat.", "198811042011012003", "rina.kusuma@bps.go.id", "Ketua Tim Diseminasi & Layanan", "081211112203", json.dumps(["admin", "operator"])),
+    ("Ahmad Fauzi, S.ST.", "199405192017011001", "ahmad.fauzi@bps.go.id", "Pranata Komputer Ahli Pertama", "081211112204", json.dumps(["admin", "operator"])),
+    ("Dewi Anggraini, S.Si.", "199509272019022001", "dewi.anggraini@bps.go.id", "Statistisi Ahli Pertama", "081211112205", json.dumps(["operator"])),
+]
+
+TINY_SIG_PNG = (
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAAAUCAYAAABz6F2kAAAAOklEQVR42u3OMQEAAAgDIJfc"
+    "v2l5DQk0A67smZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dPXYBMY4CH3k6f1wAAAAASUVORK5CYII="
+)
+
+
+def get_lan_ip():
+    """Detect primary LAN IPv4 address for mobile QR scanning."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("8.8.8.8", 80))
+        ip = sock.getsockname()[0]
+        return ip or "127.0.0.1"
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        sock.close()
+
+
+async def _generate_edge_tts_bytes(text, voice, rate):
+    comm = edge_tts.Communicate(text=text, voice=voice, rate=rate)
+    out = bytearray()
+    async for chunk in comm.stream():
+        if chunk.get("type") == "audio":
+            out.extend(chunk["data"])
+    return bytes(out)
+
+
+def synthesize_ai_tts_mp3(text, voice=DEFAULT_TTS_VOICE, rate="-4%"):
+    """Synthesize Indonesian AI TTS audio as MP3 with atomic disk cache and fallback."""
+    clean_text = " ".join(str(text or "").split())[:500]
+    if not clean_text:
+        raise ValueError("Teks panggilan suara wajib diisi.")
+
+    used_voice = str(voice or DEFAULT_TTS_VOICE).strip()
+    if used_voice not in ALLOWED_TTS_VOICE_IDS:
+        used_voice = DEFAULT_TTS_VOICE
+
+    used_rate = str(rate or "-4%").strip()
+    if not re.match(r"^[+-]?\d{1,2}%$", used_rate):
+        used_rate = "-4%"
+
+    os.makedirs(TTS_CACHE_DIR, exist_ok=True)
+    cache_key = hashlib.sha256(f"{used_voice}|{used_rate}|{clean_text}".encode("utf-8")).hexdigest()
+    cache_path = os.path.join(TTS_CACHE_DIR, f"{cache_key}.mp3")
+
+    if os.path.exists(cache_path) and os.path.getsize(cache_path) > 200:
+        with open(cache_path, "rb") as f:
+            return f.read(), "edge-neural-ai", used_voice, True
+
+    if EDGE_TTS_AVAILABLE:
+        try:
+            audio_bytes = asyncio.run(_generate_edge_tts_bytes(clean_text, used_voice, used_rate))
+            if len(audio_bytes) > 200:
+                tmp_path = cache_path + ".tmp"
+                with open(tmp_path, "wb") as f:
+                    f.write(audio_bytes)
+                os.replace(tmp_path, cache_path)
+                return audio_bytes, "edge-neural-ai", used_voice, False
+        except Exception:
+            pass
+
+    if http_requests is not None:
+        try:
+            resp = http_requests.get(
+                "https://translate.google.com/translate_tts",
+                params={"ie": "UTF-8", "tl": "id", "client": "tw-ob", "q": clean_text[:200]},
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=6,
+            )
+            if resp.status_code == 200 and len(resp.content) > 200:
+                tmp_path = cache_path + ".tmp"
+                with open(tmp_path, "wb") as f:
+                    f.write(resp.content)
+                os.replace(tmp_path, cache_path)
+                return resp.content, "google-tts-id", "id-ID-google", False
+        except Exception:
+            pass
+
+    raise RuntimeError("Layanan suara AI sedang tidak dapat dijangkau.")
+
+
+def get_queue_cycle_key(dt=None):
+    """Return daily cycle key switching at 17:00 local time."""
+    now = dt or datetime.now()
+    if now.hour >= 17:
+        return now.strftime("%Y-%m-%d") + "_1700"
+    prev = now - timedelta(days=1)
+    return prev.strftime("%Y-%m-%d") + "_1700"
+
+
+def get_db_connection():
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def row_to_dict(row):
+    return {k: row[k] for k in row.keys()} if row is not None else None
+
+
+def ensure_guestbook_columns(cur):
+    cols = {row["name"] for row in cur.execute("PRAGMA table_info(guestbook)").fetchall()}
+    if "gender" not in cols:
+        cur.execute("ALTER TABLE guestbook ADD COLUMN gender TEXT DEFAULT ''")
+    if "age" not in cols:
+        cur.execute("ALTER TABLE guestbook ADD COLUMN age INTEGER DEFAULT NULL")
+    if "occupation" not in cols:
+        cur.execute("ALTER TABLE guestbook ADD COLUMN occupation TEXT DEFAULT ''")
+
+
+def ensure_officer_columns(cur):
+    cols = {row["name"] for row in cur.execute("PRAGMA table_info(officers)").fetchall()}
+    if "roles_json" not in cols:
+        cur.execute("ALTER TABLE officers ADD COLUMN roles_json TEXT NOT NULL DEFAULT '[\"operator\"]'")
+        cur.execute(
+            "UPDATE officers SET roles_json = ? WHERE nip IN ('198811042011012003', '199405192017011001')",
+            (json.dumps(["admin", "operator"]),),
+        )
+    if "photo_data" not in cols:
+        cur.execute("ALTER TABLE officers ADD COLUMN photo_data TEXT DEFAULT ''")
+
+
+def parse_roles_input(raw_roles):
+    if isinstance(raw_roles, str):
+        raw_list = [r.strip().lower() for r in raw_roles.split(",")]
+    elif isinstance(raw_roles, list):
+        raw_list = [str(r).strip().lower() for r in raw_roles]
+    else:
+        raw_list = []
+    valid = []
+    for role in raw_list:
+        if role in ("admin", "operator") and role not in valid:
+            valid.append(role)
+    return valid
+
+
+def sanitize_photo_data(raw_val):
+    val = str(raw_val or "").strip()
+    if not val:
+        return ""
+    if not val.startswith("data:image/"):
+        raise ValueError("Format foto petugas harus berupa gambar (JPG/PNG/WebP).")
+    if len(val) > 500_000:
+        raise ValueError("Ukuran foto petugas terlalu besar. Maksimal sekitar 350 KB.")
+    return val
+
+
+def officer_to_dict(row):
+    d = row_to_dict(row)
+    if d is None:
+        return None
+    try:
+        roles = json.loads(d.get("roles_json") or '["operator"]')
+    except ValueError:
+        roles = ["operator"]
+    d["roles"] = roles if isinstance(roles, list) and roles else ["operator"]
+    d["photo_data"] = d.get("photo_data") or ""
+    return d
+
+
+def build_default_state_dict():
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    return {
+        "date": today_str,
+        "cycleKey": get_queue_cycle_key(),
+        "counters": {"A": 0, "B": 0, "C": 0},
+        "queue": [],
+        "currentTicketId": None,
+        "lastRecallAt": 0,
+        "loketName": "LOKET 1",
+        "loketSubtitle": "Pelayanan Statistik Terpadu",
+        "officerName": "Siti Rahmawati, S.ST. & Budi Santoso, S.ST.",
+        "officerRole": "Petugas Pelayanan Statistik Terpadu",
+        "todayOfficers": [],
+        "externalBaseUrl": "",
+        "promo": {"mode": "slideshow", "url": "", "fileName": "", "muted": True},
+        "printer": {"paperWidth": "80mm", "autoPrint": True},
+        "runningText": DEFAULT_RUNNING_TEXT,
+    }
+
+
+def apply_1700_reset_if_needed(state_obj):
+    current_cycle = get_queue_cycle_key()
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    if not isinstance(state_obj, dict):
+        return build_default_state_dict(), True
+    if state_obj.get("cycleKey") != current_cycle:
+        state_obj["date"] = today_str
+        state_obj["cycleKey"] = current_cycle
+        state_obj["counters"] = {"A": 0, "B": 0, "C": 0}
+        state_obj["queue"] = []
+        state_obj["currentTicketId"] = None
+        state_obj["lastRecallAt"] = 0
+        return state_obj, True
+    return state_obj, False
+
+
+def sync_today_officers_to_state(conn):
+    """Sync today's 2 duty officers from duty_schedules into app_state.officerName and todayOfficers."""
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    sched = conn.execute(
+        """
+        SELECT ds.duty_date,
+               o1.full_name AS o1_name, o1.position AS o1_position, o1.photo_data AS o1_photo,
+               o2.full_name AS o2_name, o2.position AS o2_position, o2.photo_data AS o2_photo
+        FROM duty_schedules ds
+        LEFT JOIN officers o1 ON ds.officer1_id = o1.id
+        LEFT JOIN officers o2 ON ds.officer2_id = o2.id
+        WHERE ds.duty_date = ?
+        """,
+        (today_str,),
+    ).fetchone()
+    if not sched:
+        return
+    names = [n for n in (sched["o1_name"], sched["o2_name"]) if n]
+    if not names:
+        return
+    today_officers = []
+    if sched["o1_name"]:
+        today_officers.append(
+            {
+                "name": sched["o1_name"],
+                "position": sched["o1_position"] or "",
+                "photo": sched["o1_photo"] or "",
+            }
+        )
+    if sched["o2_name"]:
+        today_officers.append(
+            {
+                "name": sched["o2_name"],
+                "position": sched["o2_position"] or "",
+                "photo": sched["o2_photo"] or "",
+            }
+        )
+    combined = " & ".join(names)
+    row = conn.execute("SELECT value FROM app_state WHERE key = 'queue_state'").fetchone()
+    state_obj = json.loads(row["value"]) if row else build_default_state_dict()
+    state_obj, _ = apply_1700_reset_if_needed(state_obj)
+    state_obj["officerName"] = combined
+    state_obj["todayOfficers"] = today_officers
+    now_ms = int(time.time() * 1000)
+    conn.execute(
+        """
+        INSERT INTO app_state (key, value, updated_at)
+        VALUES ('queue_state', ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+        """,
+        (json.dumps(state_obj, ensure_ascii=False), now_ms),
+    )
+
+
+def seed_historical_dummy_data(cur):
+    """Seed realistic visits across past 6 days (D-6..D-1) for Dashboard & Ratings."""
+    if cur.execute("SELECT COUNT(*) AS cnt FROM queue_history").fetchone()["cnt"] > 0:
+        return
+
+    samples = [
+        (6, "A-001", "A", "Perpustakaan Digital", 420, "Andi Pratama", "Laki-laki", 24, "Pelajar / Mahasiswa", "081234560001", "Jl. Kemang Timur No. 10", 5, "Publikasi lengkap dan cepat."),
+        (6, "B-001", "B", "Konsultasi Statistik", 780, "Sari Melati", "Perempuan", 32, "PNS / TNI / Polri", "081234560002", "Kantor Walikota Jaksel", 5, "Penjelasan indikator kemiskinan sangat jelas."),
+        (5, "A-001", "A", "Perpustakaan Digital", 360, "Dimas Putra", "Laki-laki", 21, "Pelajar / Mahasiswa", "081234560003", "Universitas Pancasila", 4, "Sangat membantu tugas akhir."),
+        (5, "C-001", "C", "Rekomendasi Kegiatan Statistik", 920, "Ratna Dewi", "Perempuan", 38, "PNS / TNI / Polri", "081234560004", "Sudin Kesehatan Jaksel", 5, "Pendampingan Romantik cepat."),
+        (5, "B-001", "B", "Konsultasi Statistik", 640, "Fajar Nugroho", "Laki-laki", 29, "Pegawai Swasta / BUMN", "081234560005", "PT Nusantara Data", 5, "Pelayanan ramah."),
+        (4, "B-001", "B", "Konsultasi Statistik", 540, "Nadia Putri", "Perempuan", 27, "Peneliti / Akademisi", "081234560006", "BRIN Gatot Subroto", 4, "Data tersedia dengan baik."),
+        (4, "A-001", "A", "Perpustakaan Digital", 310, "Hendra Gunawan", "Laki-laki", 45, "Wiraswasta", "081234560007", "Pasar Minggu", 5, "Ruang tunggu nyaman."),
+        (3, "C-001", "C", "Rekomendasi Kegiatan Statistik", 860, "Lestari Wulandari", "Perempuan", 34, "PNS / TNI / Polri", "081234560008", "Dinas Pendidikan DKI", 5, "Prosedur transparan tanpa pungutan."),
+        (3, "B-001", "B", "Konsultasi Statistik", 610, "Rizky Ramadhan", "Laki-laki", 23, "Pelajar / Mahasiswa", "081234560009", "UIN Jakarta", 4, "Konsultasi sangat informatif."),
+        (2, "A-001", "A", "Perpustakaan Digital", 295, "Maya Puspita", "Perempuan", 31, "Pegawai Swasta / BUMN", "081234560010", "SCBD Kebayoran Baru", 5, "Cepat dan akurat."),
+        (2, "B-001", "B", "Konsultasi Statistik", 720, "Yoga Prakoso", "Laki-laki", 40, "Peneliti / Akademisi", "081234560011", "Tebet Barat", 5, "Statistisi sangat kompeten."),
+        (1, "A-001", "A", "Perpustakaan Digital", 340, "Fitri Handayani", "Perempuan", 26, "Pelajar / Mahasiswa", "081234560012", "Cilandak", 5, "Pelayanan prima."),
+        (1, "B-001", "B", "Konsultasi Statistik", 590, "Bagus Santiko", "Laki-laki", 36, "Pegawai Swasta / BUMN", "081234560013", "Mampang Prapatan", 4, "Mantap."),
+        (1, "C-001", "C", "Rekomendasi Kegiatan Statistik", 810, "Yuni Kartika", "Perempuan", 42, "PNS / TNI / Polri", "081234560014", "Setiabudi", 5, "Rekomendasi kegiatan dipandu tuntas."),
+    ]
+
+    ind_ids = [row["id"] for row in cur.execute("SELECT id FROM rating_indicators ORDER BY id ASC").fetchall()]
+    now = datetime.now()
+    for idx, item in enumerate(samples):
+        days_ago, code, svc, svc_name, dur, name, gender, age, occ, wa, addr, base_star, comment = item
+        dt = (now - timedelta(days=days_ago)).replace(hour=9 + (idx % 5), minute=15 + (idx * 3) % 40, second=0, microsecond=0)
+        ts_ms = int(dt.timestamp() * 1000)
+        date_str = dt.strftime("%Y-%m-%d")
+        ticket_id = f"HIST-{date_str}-{code}-{idx}"
+
+        cur.execute(
+            """
+            INSERT OR IGNORE INTO queue_history
+            (ticket_id, ticket_code, service, service_name, duration_sec, status, served_date, completed_at)
+            VALUES (?, ?, ?, ?, ?, 'completed', ?, ?)
+            """,
+            (ticket_id, code, svc, svc_name, dur, date_str, ts_ms),
+        )
+        cur.execute(
+            """
+            INSERT INTO guestbook
+            (ticket_code, service_name, full_name, whatsapp, address, purpose, gender, age, occupation, signature_data, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (code, svc_name, name, wa, addr, svc_name, gender, age, occ, TINY_SIG_PNG, ts_ms),
+        )
+        scores = {}
+        for i_idx, iid in enumerate(ind_ids):
+            val = base_star if (i_idx % 2 == 0 or base_star == 5) else max(4, base_star - 1)
+            scores[str(iid)] = val
+        avg_val = round(sum(scores.values()) / max(1, len(scores)), 2)
+        cur.execute(
+            """
+            INSERT INTO service_ratings
+            (ticket_code, visitor_name, officer_name, scores_json, average_score, comment, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (code, name, "Siti Rahmawati, S.ST. & Budi Santoso, S.ST.", json.dumps(scores), avg_val, comment, ts_ms + 120000),
+        )
+
+
+def init_db():
+    """Initialize SQLite schema, migrate columns, and seed defaults."""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with DB_LOCK:
+        conn = get_db_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS app_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS guestbook (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ticket_code TEXT DEFAULT '',
+                    service_name TEXT DEFAULT '',
+                    full_name TEXT NOT NULL,
+                    whatsapp TEXT NOT NULL,
+                    address TEXT NOT NULL,
+                    purpose TEXT NOT NULL,
+                    gender TEXT DEFAULT '',
+                    age INTEGER DEFAULT NULL,
+                    occupation TEXT DEFAULT '',
+                    signature_data TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                )
+                """
+            )
+            ensure_guestbook_columns(cur)
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS rating_indicators (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sort_order INTEGER NOT NULL DEFAULT 1,
+                    title TEXT NOT NULL,
+                    description TEXT DEFAULT '',
+                    active INTEGER NOT NULL DEFAULT 1
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS service_ratings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ticket_code TEXT DEFAULT '',
+                    visitor_name TEXT DEFAULT '',
+                    officer_name TEXT DEFAULT '',
+                    scores_json TEXT NOT NULL,
+                    average_score REAL NOT NULL,
+                    comment TEXT DEFAULT '',
+                    created_at INTEGER NOT NULL
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS queue_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ticket_id TEXT UNIQUE,
+                    ticket_code TEXT DEFAULT '',
+                    service TEXT DEFAULT '',
+                    service_name TEXT DEFAULT '',
+                    duration_sec INTEGER DEFAULT 0,
+                    status TEXT DEFAULT 'completed',
+                    served_date TEXT NOT NULL,
+                    completed_at INTEGER NOT NULL
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT UNIQUE NOT NULL,
+                    password TEXT NOT NULL,
+                    full_name TEXT NOT NULL,
+                    nip TEXT DEFAULT '',
+                    email TEXT DEFAULT '',
+                    roles_json TEXT NOT NULL,
+                    active INTEGER DEFAULT 1
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS officers (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    full_name TEXT NOT NULL,
+                    nip TEXT UNIQUE NOT NULL,
+                    email TEXT NOT NULL,
+                    position TEXT NOT NULL,
+                    whatsapp TEXT NOT NULL,
+                    roles_json TEXT NOT NULL DEFAULT '["operator"]',
+                    photo_data TEXT DEFAULT '',
+                    active INTEGER DEFAULT 1,
+                    created_at INTEGER NOT NULL
+                )
+                """
+            )
+            ensure_officer_columns(cur)
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS duty_schedules (
+                    duty_date TEXT PRIMARY KEY,
+                    officer1_id INTEGER,
+                    officer2_id INTEGER,
+                    updated_at INTEGER NOT NULL
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS duty_replacements (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    duty_date TEXT NOT NULL,
+                    slot INTEGER NOT NULL,
+                    original_officer_id INTEGER,
+                    original_officer_name TEXT DEFAULT '',
+                    replacement_officer_id INTEGER NOT NULL,
+                    replacement_officer_name TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    replaced_by TEXT DEFAULT '',
+                    created_at INTEGER NOT NULL
+                )
+                """
+            )
+
+            if cur.execute("SELECT COUNT(*) AS cnt FROM rating_indicators").fetchone()["cnt"] == 0:
+                cur.executemany(
+                    "INSERT INTO rating_indicators (sort_order, title, description, active) VALUES (?, ?, ?, ?)",
+                    DEFAULT_INDICATORS,
+                )
+
+            if cur.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()["cnt"] == 0:
+                cur.executemany(
+                    "INSERT INTO users (username, password, full_name, nip, email, roles_json, active) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    DEFAULT_USERS,
+                )
+
+            now_ms = int(time.time() * 1000)
+            if cur.execute("SELECT COUNT(*) AS cnt FROM officers").fetchone()["cnt"] == 0:
+                for fn, nip, em, pos, wa, roles_json in DEFAULT_OFFICERS:
+                    cur.execute(
+                        "INSERT INTO officers (full_name, nip, email, position, whatsapp, roles_json, active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+                        (fn, nip, em, pos, wa, roles_json, now_ms),
+                    )
+
+            # Seed today's default 2-officer assignment if missing
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            if cur.execute("SELECT COUNT(*) AS cnt FROM duty_schedules WHERE duty_date = ?", (today_str,)).fetchone()["cnt"] == 0:
+                off_rows = cur.execute("SELECT id FROM officers ORDER BY id ASC LIMIT 2").fetchall()
+                o1 = off_rows[0]["id"] if len(off_rows) >= 1 else None
+                o2 = off_rows[1]["id"] if len(off_rows) >= 2 else None
+                if o1 or o2:
+                    cur.execute(
+                        "INSERT INTO duty_schedules (duty_date, officer1_id, officer2_id, updated_at) VALUES (?, ?, ?, ?)",
+                        (today_str, o1, o2, now_ms),
+                    )
+
+            seed_historical_dummy_data(cur)
+            conn.commit()
+            sync_today_officers_to_state(conn)
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def check_and_reset_1700_loop():
+    """Background watcher checking every 15s for 17:00 WIB daily queue reset."""
+    while True:
+        time.sleep(15)
+        try:
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    row = conn.execute("SELECT value FROM app_state WHERE key = 'queue_state'").fetchone()
+                    if row:
+                        state_obj = json.loads(row["value"])
+                        updated, changed = apply_1700_reset_if_needed(state_obj)
+                        if changed:
+                            conn.execute(
+                                "UPDATE app_state SET value = ?, updated_at = ? WHERE key = 'queue_state'",
+                                (json.dumps(updated, ensure_ascii=False), int(time.time() * 1000)),
+                            )
+                            conn.commit()
+                            sys.stdout.write(f"[PASTI-JAKSEL] Antrian direset otomatis untuk siklus {updated['cycleKey']}\n")
+                            sys.stdout.flush()
+                finally:
+                    conn.close()
+        except Exception:
+            pass
+
+
+def start_reset_watcher():
+    t = threading.Thread(target=check_and_reset_1700_loop, daemon=True)
+    t.start()
+
+
+def get_schedule_for_date(conn, date_str):
+    row = conn.execute(
+        """
+        SELECT ds.duty_date, ds.officer1_id, ds.officer2_id, ds.updated_at,
+               o1.full_name AS officer1_name, o1.nip AS officer1_nip, o1.photo_data AS officer1_photo,
+               o2.full_name AS officer2_name, o2.nip AS officer2_nip, o2.photo_data AS officer2_photo
+        FROM duty_schedules ds
+        LEFT JOIN officers o1 ON ds.officer1_id = o1.id
+        LEFT JOIN officers o2 ON ds.officer2_id = o2.id
+        WHERE ds.duty_date = ?
+        """,
+        (date_str,),
+    ).fetchone()
+    return row_to_dict(row) if row else {
+        "duty_date": date_str,
+        "officer1_id": None,
+        "officer2_id": None,
+        "officer1_name": "",
+        "officer1_nip": "",
+        "officer1_photo": "",
+        "officer2_name": "",
+        "officer2_nip": "",
+        "officer2_photo": "",
+    }
+
+
+def upsert_completed_history(conn, state_obj):
+    queue = state_obj.get("queue") or []
+    for t in queue:
+        if t.get("status") == "completed" and t.get("id"):
+            completed_ms = int(t.get("completedAt") or time.time() * 1000)
+            served_date = datetime.fromtimestamp(completed_ms / 1000.0).strftime("%Y-%m-%d")
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO queue_history
+                (ticket_id, ticket_code, service, service_name, duration_sec, status, served_date, completed_at)
+                VALUES (?, ?, ?, ?, ?, 'completed', ?, ?)
+                """,
+                (
+                    str(t["id"]),
+                    str(t.get("code", "")),
+                    str(t.get("service", "")),
+                    str(t.get("serviceName", "")),
+                    int(t.get("durationSec") or 0),
+                    served_date,
+                    completed_ms,
+                ),
+            )
+
+
+class KioskRequestHandler(SimpleHTTPRequestHandler):
+    """Serve static assets and JSON/Excel REST API routes."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=ROOT_DIR, **kwargs)
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        super().end_headers()
+
+    def log_message(self, format, *args):
+        sys.stdout.write(f"[PASTI-JAKSEL] {self.address_string()} - {format % args}\n")
+        sys.stdout.flush()
+
+    def send_json(self, status_code, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status_code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_bytes(self, status_code, content_type, raw_bytes, filename=None):
+        self.send_response(status_code)
+        self.send_header("Content-Type", content_type)
+        if filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Content-Length", str(len(raw_bytes)))
+        self.end_headers()
+        self.wfile.write(raw_bytes)
+
+    def read_json_body(self):
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length)
+        return json.loads(raw.decode("utf-8"))
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.end_headers()
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/"):
+            self.handle_api_get(parsed.path, parse_qs(parsed.query))
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/"):
+            self.handle_api_post(parsed.path)
+            return
+        self.send_json(404, {"error": "Endpoint tidak ditemukan"})
+
+    def do_PUT(self):
+        parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/"):
+            self.handle_api_put(parsed.path)
+            return
+        self.send_json(404, {"error": "Endpoint tidak ditemukan"})
+
+    def do_DELETE(self):
+        parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/"):
+            self.handle_api_delete(parsed.path)
+            return
+        self.send_json(404, {"error": "Endpoint tidak ditemukan"})
+
+    def handle_api_get(self, path, query):
+        if path == "/api/server-info":
+            lan_ip = get_lan_ip()
+            self.send_json(
+                200,
+                {
+                    "lanIp": lan_ip,
+                    "port": SERVER_PORT,
+                    "lanUrl": f"http://{lan_ip}:{SERVER_PORT}",
+                    "localUrl": f"http://localhost:{SERVER_PORT}",
+                    "cycleKey": get_queue_cycle_key(),
+                },
+            )
+            return
+
+        if path == "/api/auth/demo-accounts":
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    rows = conn.execute("SELECT username, full_name, roles_json, password FROM users WHERE active = 1 ORDER BY id ASC").fetchall()
+                    accounts = [
+                        {
+                            "username": r["username"],
+                            "full_name": r["full_name"],
+                            "roles": json.loads(r["roles_json"]),
+                            "password": r["password"],
+                        }
+                        for r in rows
+                    ]
+                    self.send_json(200, {"accounts": accounts})
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/state":
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    row = conn.execute("SELECT value FROM app_state WHERE key = 'queue_state'").fetchone()
+                    if not row:
+                        self.send_json(200, {"state": None})
+                        return
+                    state_obj = json.loads(row["value"])
+                    updated, changed = apply_1700_reset_if_needed(state_obj)
+                    if changed:
+                        conn.execute(
+                            "UPDATE app_state SET value = ?, updated_at = ? WHERE key = 'queue_state'",
+                            (json.dumps(updated, ensure_ascii=False), int(time.time() * 1000)),
+                        )
+                        conn.commit()
+                    self.send_json(200, {"state": updated})
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/dashboard/stats":
+            now = datetime.now()
+            today_str = now.strftime("%Y-%m-%d")
+            week_dates = [(now - timedelta(days=d)).strftime("%Y-%m-%d") for d in range(6, -1, -1)]
+            day_names = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"]
+
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    state_row = conn.execute("SELECT value FROM app_state WHERE key = 'queue_state'").fetchone()
+                    state_obj = json.loads(state_row["value"]) if state_row else build_default_state_dict()
+                    state_obj, _ = apply_1700_reset_if_needed(state_obj)
+                    live_queue = state_obj.get("queue") or []
+                    today_waiting = sum(1 for t in live_queue if t.get("status") == "waiting")
+
+                    # Today served & service breakdown from queue_history
+                    hist_rows = conn.execute(
+                        "SELECT * FROM queue_history WHERE served_date >= ?",
+                        (week_dates[0],),
+                    ).fetchall()
+                    today_by_svc = {"A": 0, "B": 0, "C": 0}
+                    day_counts = {d: 0 for d in week_dates}
+                    dur_sum = 0
+                    dur_cnt = 0
+
+                    for r in hist_rows:
+                        sd = r["served_date"]
+                        if sd in day_counts:
+                            day_counts[sd] += 1
+                        if sd == today_str and r["service"] in today_by_svc:
+                            today_by_svc[r["service"]] += 1
+                        if int(r["duration_sec"] or 0) > 0:
+                            dur_sum += int(r["duration_sec"])
+                            dur_cnt += 1
+
+                    today_served = sum(today_by_svc.values())
+                    week_total = sum(day_counts.values())
+                    avg_duration_sec = round(dur_sum / dur_cnt) if dur_cnt else 0
+
+                    weekly_trend = []
+                    for d in week_dates:
+                        dt_obj = datetime.strptime(d, "%Y-%m-%d")
+                        weekly_trend.append(
+                            {
+                                "date": d,
+                                "label": f"{day_names[dt_obj.weekday()]} {dt_obj.strftime('%d/%m')}",
+                                "count": day_counts[d],
+                            }
+                        )
+
+                    # Guestbook demographic aggregations (last 7 days + all)
+                    gb_rows = conn.execute("SELECT purpose, gender, age, occupation FROM guestbook").fetchall()
+                    purpose_map = {}
+                    gender_map = {"Laki-laki": 0, "Perempuan": 0}
+                    occ_map = {}
+                    age_map = {"< 20 th": 0, "20 - 30 th": 0, "31 - 45 th": 0, "> 45 th": 0}
+
+                    for g in gb_rows:
+                        p = (g["purpose"] or "Lainnya").strip()
+                        purpose_map[p] = purpose_map.get(p, 0) + 1
+                        gen = (g["gender"] or "").strip()
+                        if gen in gender_map:
+                            gender_map[gen] += 1
+                        elif gen:
+                            gender_map[gen] = gender_map.get(gen, 0) + 1
+                        occ = (g["occupation"] or "Tidak Disebutkan").strip()
+                        occ_map[occ] = occ_map.get(occ, 0) + 1
+                        age_val = g["age"]
+                        if age_val is not None:
+                            try:
+                                a = int(age_val)
+                                if a < 20:
+                                    age_map["< 20 th"] += 1
+                                elif a <= 30:
+                                    age_map["20 - 30 th"] += 1
+                                elif a <= 45:
+                                    age_map["31 - 45 th"] += 1
+                                else:
+                                    age_map["> 45 th"] += 1
+                            except (TypeError, ValueError):
+                                pass
+
+                    rating_row = conn.execute("SELECT AVG(average_score) AS avg_r, COUNT(*) AS cnt FROM service_ratings").fetchone()
+                    avg_rating = round(float(rating_row["avg_r"] or 0), 2)
+                    rating_count = int(rating_row["cnt"] or 0)
+
+                    today_sched = get_schedule_for_date(conn, today_str)
+                    today_officers = [n for n in (today_sched.get("officer1_name"), today_sched.get("officer2_name")) if n]
+
+                    def to_sorted_list(m):
+                        return [{"label": k, "count": v} for k, v in sorted(m.items(), key=lambda x: -x[1])]
+
+                    self.send_json(
+                        200,
+                        {
+                            "todayServed": today_served,
+                            "todayWaiting": today_waiting,
+                            "weekTotal": week_total,
+                            "totalVisitors": len(gb_rows),
+                            "avgDurationSec": avg_duration_sec,
+                            "avgRating": avg_rating,
+                            "ratingCount": rating_count,
+                            "todayByService": today_by_svc,
+                            "weeklyTrend": weekly_trend,
+                            "byPurpose": to_sorted_list(purpose_map),
+                            "byGender": [{"label": k, "count": v} for k, v in gender_map.items()],
+                            "byOccupation": to_sorted_list(occ_map),
+                            "byAgeGroup": [{"label": k, "count": v} for k, v in age_map.items()],
+                            "todayOfficers": today_officers,
+                            "cycleKey": get_queue_cycle_key(),
+                            "nextResetTime": "17:00 WIB",
+                        },
+                    )
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/guestbook":
+            q = (query.get("q", [""])[0] or "").strip()
+            today_start_ms = int(datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    if q:
+                        like = f"%{q}%"
+                        rows = conn.execute(
+                            """
+                            SELECT * FROM guestbook
+                            WHERE full_name LIKE ? OR whatsapp LIKE ? OR address LIKE ? OR purpose LIKE ?
+                               OR ticket_code LIKE ? OR occupation LIKE ? OR gender LIKE ?
+                            ORDER BY created_at DESC, id DESC
+                            """,
+                            (like, like, like, like, like, like, like),
+                        ).fetchall()
+                    else:
+                        rows = conn.execute("SELECT * FROM guestbook ORDER BY created_at DESC, id DESC").fetchall()
+                    total_row = conn.execute("SELECT COUNT(*) AS cnt FROM guestbook").fetchone()
+                    today_row = conn.execute("SELECT COUNT(*) AS cnt FROM guestbook WHERE created_at >= ?", (today_start_ms,)).fetchone()
+                    self.send_json(
+                        200,
+                        {
+                            "entries": [row_to_dict(r) for r in rows],
+                            "total": total_row["cnt"],
+                            "todayCount": today_row["cnt"],
+                        },
+                    )
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/guestbook/export.csv":
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    rows = conn.execute("SELECT * FROM guestbook ORDER BY created_at DESC, id DESC").fetchall()
+                finally:
+                    conn.close()
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow(
+                [
+                    "No",
+                    "Waktu Kunjungan",
+                    "Nomor Antrian",
+                    "Nama Lengkap",
+                    "Jenis Kelamin",
+                    "Usia",
+                    "Pekerjaan",
+                    "Nomor WhatsApp",
+                    "Alamat",
+                    "Jenis Keperluan",
+                ]
+            )
+            for idx, r in enumerate(rows, start=1):
+                ts = datetime.fromtimestamp((r["created_at"] or 0) / 1000.0).strftime("%Y-%m-%d %H:%M:%S")
+                writer.writerow(
+                    [
+                        idx,
+                        ts,
+                        r["ticket_code"] or "-",
+                        r["full_name"],
+                        r["gender"] or "-",
+                        r["age"] if r["age"] is not None else "-",
+                        r["occupation"] or "-",
+                        r["whatsapp"],
+                        r["address"],
+                        r["purpose"],
+                    ]
+                )
+            csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+            self.send_bytes(200, "text/csv; charset=utf-8", csv_bytes, "database_pengunjung_pasti_jaksel.csv")
+            return
+
+        if path == "/api/officers":
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    rows = conn.execute("SELECT * FROM officers WHERE active = 1 ORDER BY id ASC").fetchall()
+                    self.send_json(200, {"officers": [officer_to_dict(r) for r in rows]})
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/schedule":
+            month_str = (query.get("month", [""])[0] or datetime.now().strftime("%Y-%m")).strip()
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    rows = conn.execute(
+                        """
+                        SELECT ds.duty_date, ds.officer1_id, ds.officer2_id, ds.updated_at,
+                               o1.full_name AS officer1_name, o1.nip AS officer1_nip, o1.photo_data AS officer1_photo,
+                               o2.full_name AS officer2_name, o2.nip AS officer2_nip, o2.photo_data AS officer2_photo
+                        FROM duty_schedules ds
+                        LEFT JOIN officers o1 ON ds.officer1_id = o1.id
+                        LEFT JOIN officers o2 ON ds.officer2_id = o2.id
+                        WHERE ds.duty_date LIKE ?
+                        ORDER BY ds.duty_date ASC
+                        """,
+                        (month_str + "%",),
+                    ).fetchall()
+                    schedules = {r["duty_date"]: row_to_dict(r) for r in rows}
+                    today_sched = get_schedule_for_date(conn, today_str)
+                    rep_rows = conn.execute(
+                        "SELECT * FROM duty_replacements ORDER BY created_at DESC, id DESC LIMIT 30"
+                    ).fetchall()
+                    self.send_json(
+                        200,
+                        {
+                            "month": month_str,
+                            "todayDate": today_str,
+                            "schedules": schedules,
+                            "today": today_sched,
+                            "replacements": [row_to_dict(r) for r in rep_rows],
+                        },
+                    )
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/schedule/template.xlsx":
+            month_str = (query.get("month", [""])[0] or datetime.now().strftime("%Y-%m")).strip()
+            try:
+                year_num, month_num = [int(x) for x in month_str.split("-")[:2]]
+            except Exception:
+                now = datetime.now()
+                year_num, month_num = now.year, now.month
+                month_str = f"{year_num:04d}-{month_num:02d}"
+
+            days_in_month = calendar.monthrange(year_num, month_num)[1]
+            day_names_id = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
+
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    officers = [
+                        row_to_dict(r)
+                        for r in conn.execute("SELECT * FROM officers WHERE active = 1 ORDER BY id ASC").fetchall()
+                    ]
+                    sched_rows = conn.execute(
+                        """
+                        SELECT ds.duty_date, o1.nip AS o1_nip, o1.full_name AS o1_name,
+                               o2.nip AS o2_nip, o2.full_name AS o2_name
+                        FROM duty_schedules ds
+                        LEFT JOIN officers o1 ON ds.officer1_id = o1.id
+                        LEFT JOIN officers o2 ON ds.officer2_id = o2.id
+                        WHERE ds.duty_date LIKE ?
+                        """,
+                        (month_str + "%",),
+                    ).fetchall()
+                    sched_map = {r["duty_date"]: row_to_dict(r) for r in sched_rows}
+                finally:
+                    conn.close()
+
+            wb = Workbook()
+            ws = wb.active
+            ws.title = "Jadwal_Piket"
+            header_fill = PatternFill("solid", fgColor="0284C7")
+            header_font = Font(bold=True, color="FFFFFF")
+            thin = Side(border_style="thin", color="CBD5E1")
+            border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+            headers = ["Tanggal (YYYY-MM-DD)", "Hari", "Petugas 1 (NIP atau Nama)", "Petugas 2 (NIP atau Nama)"]
+            ws.append(headers)
+            for col_idx in range(1, 5):
+                cell = ws.cell(row=1, column=col_idx)
+                cell.fill = header_fill
+                cell.font = header_font
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+                cell.border = border
+
+            for day in range(1, days_in_month + 1):
+                dt_obj = datetime(year_num, month_num, day)
+                d_str = dt_obj.strftime("%Y-%m-%d")
+                existing = sched_map.get(d_str, {})
+                p1 = existing.get("o1_nip") or existing.get("o1_name") or ""
+                p2 = existing.get("o2_nip") or existing.get("o2_name") or ""
+                ws.append([d_str, day_names_id[dt_obj.weekday()], p1, p2])
+                for col_idx in range(1, 5):
+                    ws.cell(row=day + 1, column=col_idx).border = border
+
+            ws.column_dimensions["A"].width = 24
+            ws.column_dimensions["B"].width = 14
+            ws.column_dimensions["C"].width = 34
+            ws.column_dimensions["D"].width = 34
+
+            ws2 = wb.create_sheet("Daftar_Petugas")
+            ws2.append(["NIP", "Nama Lengkap", "Jabatan", "Email", "WhatsApp"])
+            for col_idx in range(1, 6):
+                c = ws2.cell(row=1, column=col_idx)
+                c.fill = PatternFill("solid", fgColor="16A34A")
+                c.font = header_font
+            for off in officers:
+                ws2.append([off["nip"], off["full_name"], off["position"], off["email"], off["whatsapp"]])
+            ws2.column_dimensions["A"].width = 24
+            ws2.column_dimensions["B"].width = 28
+            ws2.column_dimensions["C"].width = 28
+            ws2.column_dimensions["D"].width = 28
+            ws2.column_dimensions["E"].width = 18
+
+            out_buf = io.BytesIO()
+            wb.save(out_buf)
+            xlsx_bytes = out_buf.getvalue()
+            self.send_bytes(
+                200,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                xlsx_bytes,
+                f"template_jadwal_piket_{month_str}.xlsx",
+            )
+            return
+
+        if path == "/api/indicators":
+            active_only = query.get("active", ["0"])[0] == "1"
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    if active_only:
+                        rows = conn.execute("SELECT * FROM rating_indicators WHERE active = 1 ORDER BY sort_order ASC, id ASC").fetchall()
+                    else:
+                        rows = conn.execute("SELECT * FROM rating_indicators ORDER BY sort_order ASC, id ASC").fetchall()
+                    self.send_json(200, {"indicators": [row_to_dict(r) for r in rows]})
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/ratings":
+            date_from = (query.get("from", [""])[0] or "").strip()
+            date_to = (query.get("to", [""])[0] or "").strip()
+            q = (query.get("q", [""])[0] or "").strip().lower()
+            page_raw = query.get("page", [""])[0]
+            size_raw = query.get("pageSize", [""])[0]
+
+            where_clauses = []
+            params = []
+            if date_from:
+                try:
+                    from_ms = int(datetime.strptime(date_from, "%Y-%m-%d").timestamp() * 1000)
+                    where_clauses.append("created_at >= ?")
+                    params.append(from_ms)
+                except ValueError:
+                    pass
+            if date_to:
+                try:
+                    to_dt = datetime.strptime(date_to, "%Y-%m-%d").replace(hour=23, minute=59, second=59, microsecond=999000)
+                    where_clauses.append("created_at <= ?")
+                    params.append(int(to_dt.timestamp() * 1000))
+                except ValueError:
+                    pass
+            if q:
+                like = f"%{q}%"
+                where_clauses.append("(LOWER(visitor_name) LIKE ? OR LOWER(ticket_code) LIKE ? OR LOWER(comment) LIKE ? OR LOWER(officer_name) LIKE ?)")
+                params.extend([like, like, like, like])
+
+            where_sql = (" WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    ind_rows = conn.execute("SELECT * FROM rating_indicators ORDER BY sort_order ASC, id ASC").fetchall()
+                    rating_rows = conn.execute(
+                        f"SELECT * FROM service_ratings{where_sql} ORDER BY created_at DESC, id DESC",
+                        tuple(params),
+                    ).fetchall()
+                finally:
+                    conn.close()
+
+            indicators = [row_to_dict(r) for r in ind_rows]
+            ind_totals = {str(ind["id"]): {"sum": 0.0, "count": 0} for ind in indicators}
+            all_ratings = []
+            overall_sum = 0.0
+
+            for r in rating_rows:
+                item = row_to_dict(r)
+                try:
+                    scores = json.loads(item["scores_json"] or "{}")
+                except ValueError:
+                    scores = {}
+                item["scores"] = scores
+                all_ratings.append(item)
+                overall_sum += float(item["average_score"] or 0)
+                for ind_id_str, val in scores.items():
+                    if ind_id_str not in ind_totals:
+                        ind_totals[ind_id_str] = {"sum": 0.0, "count": 0}
+                    try:
+                        ind_totals[ind_id_str]["sum"] += float(val)
+                        ind_totals[ind_id_str]["count"] += 1
+                    except (TypeError, ValueError):
+                        pass
+
+            total_items = len(all_ratings)
+            overall_avg = round(overall_sum / total_items, 2) if total_items else 0.0
+            by_indicator = []
+            for ind in indicators:
+                stat = ind_totals.get(str(ind["id"]), {"sum": 0.0, "count": 0})
+                avg = round(stat["sum"] / stat["count"], 2) if stat["count"] else 0.0
+                by_indicator.append(
+                    {
+                        "id": ind["id"],
+                        "title": ind["title"],
+                        "active": ind["active"],
+                        "average": avg,
+                        "count": stat["count"],
+                    }
+                )
+
+            if size_raw and size_raw.isdigit() and int(size_raw) > 0:
+                page_size = int(size_raw)
+                page = max(1, int(page_raw)) if page_raw and page_raw.isdigit() else 1
+                total_pages = max(1, (total_items + page_size - 1) // page_size)
+                page = min(page, total_pages)
+                start = (page - 1) * page_size
+                paged_ratings = all_ratings[start : start + page_size]
+            else:
+                page = 1
+                page_size = total_items or 10
+                total_pages = 1
+                paged_ratings = all_ratings
+
+            self.send_json(
+                200,
+                {
+                    "ratings": paged_ratings,
+                    "summary": {
+                        "count": total_items,
+                        "overallAverage": overall_avg,
+                        "byIndicator": by_indicator,
+                    },
+                    "pagination": {
+                        "page": page,
+                        "pageSize": page_size,
+                        "totalItems": total_items,
+                        "totalPages": total_pages,
+                    },
+                },
+            )
+            return
+
+        if path == "/api/tts/status":
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "engine": "edge-neural-ai" if EDGE_TTS_AVAILABLE else "fallback",
+                    "defaultVoice": DEFAULT_TTS_VOICE,
+                    "voices": AI_TTS_VOICES,
+                },
+            )
+            return
+
+        self.send_json(404, {"error": "API endpoint tidak ditemukan"})
+
+    def handle_api_post(self, path):
+        try:
+            data = self.read_json_body()
+        except ValueError:
+            self.send_json(400, {"error": "Payload JSON tidak valid"})
+            return
+
+        if path == "/api/auth/login":
+            username = str(data.get("username", "")).strip().lower()
+            password = str(data.get("password", "")).strip()
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    row = conn.execute(
+                        "SELECT * FROM users WHERE LOWER(username) = ? AND active = 1",
+                        (username,),
+                    ).fetchone()
+                finally:
+                    conn.close()
+            if not row or row["password"] != password:
+                self.send_json(401, {"ok": False, "error": "Username atau kata sandi salah."})
+                return
+            roles = json.loads(row["roles_json"])
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "user": {
+                        "id": row["id"],
+                        "username": row["username"],
+                        "full_name": row["full_name"],
+                        "nip": row["nip"],
+                        "email": row["email"],
+                        "roles": roles,
+                    },
+                },
+            )
+            return
+
+        if path == "/api/guestbook":
+            full_name = str(data.get("full_name", "")).strip()
+            whatsapp = str(data.get("whatsapp", "")).strip()
+            address = str(data.get("address", "")).strip()
+            purpose = str(data.get("purpose", "")).strip()
+            gender = str(data.get("gender", "")).strip()
+            occupation = str(data.get("occupation", "")).strip()
+            age_raw = data.get("age")
+            signature_data = str(data.get("signature_data", "")).strip()
+            ticket_code = str(data.get("ticket_code", "")).strip().upper()
+            service_name = str(data.get("service_name", "")).strip()
+
+            try:
+                age_val = int(age_raw) if age_raw not in (None, "") else None
+            except (TypeError, ValueError):
+                age_val = None
+
+            if not all([full_name, whatsapp, address, purpose, gender, occupation, signature_data]) or age_val is None:
+                self.send_json(400, {"error": "Seluruh data biodata (termasuk jenis kelamin, usia, pekerjaan, dan tanda tangan) wajib diisi."})
+                return
+
+            now_ms = int(time.time() * 1000)
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    cur = conn.cursor()
+                    cur.execute(
+                        """
+                        INSERT INTO guestbook
+                        (ticket_code, service_name, full_name, whatsapp, address, purpose, gender, age, occupation, signature_data, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (ticket_code, service_name, full_name, whatsapp, address, purpose, gender, age_val, occupation, signature_data, now_ms),
+                    )
+                    conn.commit()
+                    row = conn.execute("SELECT * FROM guestbook WHERE id = ?", (cur.lastrowid,)).fetchone()
+                    self.send_json(201, {"ok": True, "entry": row_to_dict(row)})
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/officers":
+            full_name = str(data.get("full_name", "")).strip()
+            nip = str(data.get("nip", "")).strip()
+            email = str(data.get("email", "")).strip()
+            position = str(data.get("position", "")).strip()
+            whatsapp = str(data.get("whatsapp", "")).strip()
+            clean_roles = parse_roles_input(data.get("roles"))
+            try:
+                photo_data = sanitize_photo_data(data.get("photo_data"))
+            except ValueError as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+            if not all([full_name, nip, email, position, whatsapp]):
+                self.send_json(400, {"error": "Nama, NIP, Email, Jabatan, dan Nomor WhatsApp wajib diisi."})
+                return
+            if not clean_roles:
+                self.send_json(400, {"error": "Pilih minimal satu role petugas (Admin atau Operator)."})
+                return
+            roles_json = json.dumps(clean_roles)
+            now_ms = int(time.time() * 1000)
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    cur = conn.cursor()
+                    cur.execute(
+                        "INSERT INTO officers (full_name, nip, email, position, whatsapp, roles_json, photo_data, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                        (full_name, nip, email, position, whatsapp, roles_json, photo_data, now_ms),
+                    )
+                    conn.execute(
+                        "UPDATE users SET roles_json = ? WHERE nip = ? OR LOWER(email) = LOWER(?)",
+                        (roles_json, nip, email),
+                    )
+                    conn.commit()
+                    row = conn.execute("SELECT * FROM officers WHERE id = ?", (cur.lastrowid,)).fetchone()
+                    self.send_json(201, {"ok": True, "officer": officer_to_dict(row)})
+                except sqlite3.IntegrityError:
+                    self.send_json(400, {"error": "NIP petugas sudah terdaftar."})
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/schedule/replace-today":
+            slot = int(data.get("slot", 1) or 1)
+            rep_id_raw = data.get("replacement_officer_id")
+            reason = str(data.get("reason", "")).strip()
+            replaced_by = str(data.get("replaced_by", "Admin")).strip()
+            if slot not in (1, 2) or not rep_id_raw or not reason:
+                self.send_json(400, {"error": "Slot petugas (1/2), petugas pengganti, dan alasan penggantian wajib diisi."})
+                return
+            rep_id = int(rep_id_raw)
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            now_ms = int(time.time() * 1000)
+
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    rep_off = conn.execute("SELECT * FROM officers WHERE id = ?", (rep_id,)).fetchone()
+                    if not rep_off:
+                        self.send_json(404, {"error": "Petugas pengganti tidak ditemukan."})
+                        return
+
+                    cur_sched = conn.execute("SELECT * FROM duty_schedules WHERE duty_date = ?", (today_str,)).fetchone()
+                    o1_id = cur_sched["officer1_id"] if cur_sched else None
+                    o2_id = cur_sched["officer2_id"] if cur_sched else None
+                    orig_id = o1_id if slot == 1 else o2_id
+                    orig_name = ""
+                    if orig_id:
+                        orig_row = conn.execute("SELECT full_name FROM officers WHERE id = ?", (orig_id,)).fetchone()
+                        orig_name = orig_row["full_name"] if orig_row else ""
+
+                    if slot == 1:
+                        o1_id = rep_id
+                    else:
+                        o2_id = rep_id
+
+                    conn.execute(
+                        """
+                        INSERT INTO duty_schedules (duty_date, officer1_id, officer2_id, updated_at)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(duty_date) DO UPDATE SET
+                            officer1_id = excluded.officer1_id,
+                            officer2_id = excluded.officer2_id,
+                            updated_at = excluded.updated_at
+                        """,
+                        (today_str, o1_id, o2_id, now_ms),
+                    )
+                    cur = conn.cursor()
+                    cur.execute(
+                        """
+                        INSERT INTO duty_replacements
+                        (duty_date, slot, original_officer_id, original_officer_name, replacement_officer_id, replacement_officer_name, reason, replaced_by, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (today_str, slot, orig_id, orig_name, rep_id, rep_off["full_name"], reason, replaced_by, now_ms),
+                    )
+                    sync_today_officers_to_state(conn)
+                    conn.commit()
+                    today_updated = get_schedule_for_date(conn, today_str)
+                    rep_record = row_to_dict(
+                        conn.execute("SELECT * FROM duty_replacements WHERE id = ?", (cur.lastrowid,)).fetchone()
+                    )
+                    self.send_json(200, {"ok": True, "today": today_updated, "replacement": rep_record})
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/schedule/import-xlsx":
+            content_b64 = str(data.get("contentBase64", "")).strip()
+            if not content_b64:
+                self.send_json(400, {"error": "File Excel kosong atau tidak terbaca."})
+                return
+            if "," in content_b64:
+                content_b64 = content_b64.split(",", 1)[1]
+            try:
+                raw_bytes = base64.b64decode(content_b64)
+                wb = load_workbook(io.BytesIO(raw_bytes), data_only=True)
+                ws = wb["Jadwal_Piket"] if "Jadwal_Piket" in wb.sheetnames else wb.active
+            except Exception as exc:
+                self.send_json(400, {"error": f"Gagal membaca file Excel (.xlsx): {exc}"})
+                return
+
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    officers = conn.execute("SELECT * FROM officers WHERE active = 1").fetchall()
+                    lookup = {}
+                    for o in officers:
+                        lookup[str(o["nip"]).strip().lower()] = o["id"]
+                        lookup[str(o["full_name"]).strip().lower()] = o["id"]
+
+                    imported = 0
+                    skipped = 0
+                    warnings = []
+                    now_ms = int(time.time() * 1000)
+
+                    for row_idx, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
+                        if not row or not row[0]:
+                            continue
+                        raw_date = row[0]
+                        if isinstance(raw_date, datetime):
+                            date_str = raw_date.strftime("%Y-%m-%d")
+                        else:
+                            date_str = str(raw_date).strip()[:10]
+                        try:
+                            datetime.strptime(date_str, "%Y-%m-%d")
+                        except ValueError:
+                            skipped += 1
+                            warnings.append(f"Baris {row_idx}: format tanggal '{raw_date}' tidak valid.")
+                            continue
+
+                        p1_raw = str(row[2] if len(row) > 2 and row[2] is not None else "").strip()
+                        p2_raw = str(row[3] if len(row) > 3 and row[3] is not None else "").strip()
+                        if not p1_raw and not p2_raw:
+                            continue
+
+                        o1_id = lookup.get(p1_raw.lower()) if p1_raw else None
+                        o2_id = lookup.get(p2_raw.lower()) if p2_raw else None
+                        if p1_raw and not o1_id:
+                            warnings.append(f"Baris {row_idx} ({date_str}): Petugas 1 '{p1_raw}' tidak ditemukan.")
+                        if p2_raw and not o2_id:
+                            warnings.append(f"Baris {row_idx} ({date_str}): Petugas 2 '{p2_raw}' tidak ditemukan.")
+                        if not o1_id and not o2_id:
+                            skipped += 1
+                            continue
+
+                        conn.execute(
+                            """
+                            INSERT INTO duty_schedules (duty_date, officer1_id, officer2_id, updated_at)
+                            VALUES (?, ?, ?, ?)
+                            ON CONFLICT(duty_date) DO UPDATE SET
+                                officer1_id = excluded.officer1_id,
+                                officer2_id = excluded.officer2_id,
+                                updated_at = excluded.updated_at
+                            """,
+                            (date_str, o1_id, o2_id, now_ms),
+                        )
+                        imported += 1
+
+                    sync_today_officers_to_state(conn)
+                    conn.commit()
+                    self.send_json(
+                        200,
+                        {"ok": True, "importedCount": imported, "skippedCount": skipped, "warnings": warnings[:15]},
+                    )
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/indicators":
+            title = str(data.get("title", "")).strip()
+            if not title:
+                self.send_json(400, {"error": "Judul indikator wajib diisi."})
+                return
+            description = str(data.get("description", "")).strip()
+            sort_order = int(data.get("sort_order", 1) or 1)
+            active = 1 if data.get("active", True) else 0
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    cur = conn.cursor()
+                    cur.execute(
+                        "INSERT INTO rating_indicators (sort_order, title, description, active) VALUES (?, ?, ?, ?)",
+                        (sort_order, title, description, active),
+                    )
+                    conn.commit()
+                    row = conn.execute("SELECT * FROM rating_indicators WHERE id = ?", (cur.lastrowid,)).fetchone()
+                    self.send_json(201, {"ok": True, "indicator": row_to_dict(row)})
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/ratings":
+            scores = data.get("scores")
+            if not isinstance(scores, dict) or len(scores) == 0:
+                self.send_json(400, {"error": "Nilai penilaian indikator harus diisi."})
+                return
+            clean_scores = {}
+            vals = []
+            for k, v in scores.items():
+                try:
+                    num = int(v)
+                except (TypeError, ValueError):
+                    self.send_json(400, {"error": "Nilai skor tidak valid."})
+                    return
+                if num < 1 or num > 5:
+                    self.send_json(400, {"error": "Nilai skor harus antara 1 sampai 5."})
+                    return
+                clean_scores[str(k)] = num
+                vals.append(num)
+
+            avg_score = round(sum(vals) / len(vals), 2)
+            ticket_code = str(data.get("ticket_code", "")).strip().upper()
+            visitor_name = str(data.get("visitor_name", "")).strip()
+            officer_name = str(data.get("officer_name", "")).strip()
+            comment = str(data.get("comment", "")).strip()
+            now_ms = int(time.time() * 1000)
+
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    cur = conn.cursor()
+                    cur.execute(
+                        """
+                        INSERT INTO service_ratings
+                        (ticket_code, visitor_name, officer_name, scores_json, average_score, comment, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (ticket_code, visitor_name, officer_name, json.dumps(clean_scores), avg_score, comment, now_ms),
+                    )
+                    conn.commit()
+                    row = conn.execute("SELECT * FROM service_ratings WHERE id = ?", (cur.lastrowid,)).fetchone()
+                    self.send_json(201, {"ok": True, "rating": row_to_dict(row)})
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/tts":
+            text = data.get("text", "")
+            voice = data.get("voice", DEFAULT_TTS_VOICE)
+            rate = data.get("rate", "-4%")
+            try:
+                audio_bytes, engine, used_voice, is_hit = synthesize_ai_tts_mp3(text, voice, rate)
+            except ValueError as exc:
+                self.send_json(400, {"ok": False, "error": str(exc)})
+                return
+            except Exception as exc:
+                self.send_json(503, {"ok": False, "error": str(exc)})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Length", str(len(audio_bytes)))
+            self.send_header("X-TTS-Engine", engine)
+            self.send_header("X-TTS-Voice", used_voice)
+            self.send_header("X-TTS-Cache", "hit" if is_hit else "miss")
+            self.end_headers()
+            self.wfile.write(audio_bytes)
+            return
+
+        self.send_json(404, {"error": "API endpoint tidak ditemukan"})
+
+    def handle_api_put(self, path):
+        try:
+            data = self.read_json_body()
+        except ValueError:
+            self.send_json(400, {"error": "Payload JSON tidak valid"})
+            return
+
+        if path == "/api/state":
+            state_obj = data.get("state", data)
+            if not isinstance(state_obj, dict):
+                self.send_json(400, {"error": "State harus berupa objek JSON."})
+                return
+            state_obj, _ = apply_1700_reset_if_needed(state_obj)
+            now_ms = int(time.time() * 1000)
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    upsert_completed_history(conn, state_obj)
+                    conn.execute(
+                        """
+                        INSERT INTO app_state (key, value, updated_at)
+                        VALUES ('queue_state', ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                        """,
+                        (json.dumps(state_obj, ensure_ascii=False), now_ms),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+            self.send_json(200, {"ok": True, "cycleKey": state_obj.get("cycleKey")})
+            return
+
+        if path.startswith("/api/officers/"):
+            id_str = path.rsplit("/", 1)[-1]
+            if not id_str.isdigit():
+                self.send_json(400, {"error": "ID petugas tidak valid."})
+                return
+            off_id = int(id_str)
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    existing = conn.execute("SELECT * FROM officers WHERE id = ?", (off_id,)).fetchone()
+                    if not existing:
+                        self.send_json(404, {"error": "Petugas tidak ditemukan."})
+                        return
+                    full_name = str(data.get("full_name", existing["full_name"])).strip() or existing["full_name"]
+                    nip = str(data.get("nip", existing["nip"])).strip() or existing["nip"]
+                    email = str(data.get("email", existing["email"])).strip() or existing["email"]
+                    position = str(data.get("position", existing["position"])).strip() or existing["position"]
+                    whatsapp = str(data.get("whatsapp", existing["whatsapp"])).strip() or existing["whatsapp"]
+                    if "roles" in data:
+                        clean_roles = parse_roles_input(data.get("roles"))
+                        if not clean_roles:
+                            self.send_json(400, {"error": "Pilih minimal satu role petugas (Admin atau Operator)."})
+                            return
+                        roles_json = json.dumps(clean_roles)
+                    else:
+                        roles_json = existing["roles_json"] or json.dumps(["operator"])
+
+                    if "photo_data" in data:
+                        try:
+                            photo_data = sanitize_photo_data(data.get("photo_data"))
+                        except ValueError as exc:
+                            self.send_json(400, {"error": str(exc)})
+                            return
+                    else:
+                        photo_data = existing["photo_data"] or ""
+
+                    conn.execute(
+                        """
+                        UPDATE officers
+                        SET full_name = ?, nip = ?, email = ?, position = ?, whatsapp = ?, roles_json = ?, photo_data = ?
+                        WHERE id = ?
+                        """,
+                        (full_name, nip, email, position, whatsapp, roles_json, photo_data, off_id),
+                    )
+                    conn.execute(
+                        "UPDATE users SET roles_json = ? WHERE nip = ? OR LOWER(email) = LOWER(?)",
+                        (roles_json, nip, email),
+                    )
+                    sync_today_officers_to_state(conn)
+                    conn.commit()
+                    updated = conn.execute("SELECT * FROM officers WHERE id = ?", (off_id,)).fetchone()
+                    self.send_json(200, {"ok": True, "officer": officer_to_dict(updated)})
+                except sqlite3.IntegrityError:
+                    self.send_json(400, {"error": "NIP petugas sudah digunakan petugas lain."})
+                finally:
+                    conn.close()
+            return
+
+        if path.startswith("/api/schedule/"):
+            date_str = path.rsplit("/", 1)[-1]
+            try:
+                datetime.strptime(date_str, "%Y-%m-%d")
+            except ValueError:
+                self.send_json(400, {"error": "Format tanggal harus YYYY-MM-DD."})
+                return
+            o1 = int(data["officer1_id"]) if data.get("officer1_id") else None
+            o2 = int(data["officer2_id"]) if data.get("officer2_id") else None
+            now_ms = int(time.time() * 1000)
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO duty_schedules (duty_date, officer1_id, officer2_id, updated_at)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(duty_date) DO UPDATE SET
+                            officer1_id = excluded.officer1_id,
+                            officer2_id = excluded.officer2_id,
+                            updated_at = excluded.updated_at
+                        """,
+                        (date_str, o1, o2, now_ms),
+                    )
+                    if date_str == datetime.now().strftime("%Y-%m-%d"):
+                        sync_today_officers_to_state(conn)
+                    conn.commit()
+                    sched = get_schedule_for_date(conn, date_str)
+                    self.send_json(200, {"ok": True, "schedule": sched})
+                finally:
+                    conn.close()
+            return
+
+        if path.startswith("/api/indicators/"):
+            id_str = path.rsplit("/", 1)[-1]
+            if not id_str.isdigit():
+                self.send_json(400, {"error": "ID indikator tidak valid."})
+                return
+            ind_id = int(id_str)
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    existing = conn.execute("SELECT * FROM rating_indicators WHERE id = ?", (ind_id,)).fetchone()
+                    if not existing:
+                        self.send_json(404, {"error": "Indikator tidak ditemukan."})
+                        return
+                    title = str(data.get("title", existing["title"])).strip() or existing["title"]
+                    description = str(data.get("description", existing["description"])).strip()
+                    sort_order = int(data.get("sort_order", existing["sort_order"]) or existing["sort_order"])
+                    active_val = data.get("active", existing["active"])
+                    active = 1 if bool(int(active_val) if isinstance(active_val, (int, str)) and str(active_val).isdigit() else active_val) else 0
+                    conn.execute(
+                        "UPDATE rating_indicators SET title = ?, description = ?, sort_order = ?, active = ? WHERE id = ?",
+                        (title, description, sort_order, active, ind_id),
+                    )
+                    conn.commit()
+                    updated = conn.execute("SELECT * FROM rating_indicators WHERE id = ?", (ind_id,)).fetchone()
+                    self.send_json(200, {"ok": True, "indicator": row_to_dict(updated)})
+                finally:
+                    conn.close()
+            return
+
+        self.send_json(404, {"error": "API endpoint tidak ditemukan"})
+
+    def handle_api_delete(self, path):
+        if path.startswith("/api/guestbook/"):
+            id_str = path.rsplit("/", 1)[-1]
+            if not id_str.isdigit():
+                self.send_json(400, {"error": "ID tidak valid."})
+                return
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    cur = conn.execute("DELETE FROM guestbook WHERE id = ?", (int(id_str),))
+                    conn.commit()
+                    if cur.rowcount == 0:
+                        self.send_json(404, {"error": "Data pengunjung tidak ditemukan."})
+                        return
+                finally:
+                    conn.close()
+            self.send_json(200, {"ok": True})
+            return
+
+        if path.startswith("/api/officers/"):
+            id_str = path.rsplit("/", 1)[-1]
+            if not id_str.isdigit():
+                self.send_json(400, {"error": "ID petugas tidak valid."})
+                return
+            off_id = int(id_str)
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    conn.execute("UPDATE duty_schedules SET officer1_id = NULL WHERE officer1_id = ?", (off_id,))
+                    conn.execute("UPDATE duty_schedules SET officer2_id = NULL WHERE officer2_id = ?", (off_id,))
+                    cur = conn.execute("DELETE FROM officers WHERE id = ?", (off_id,))
+                    conn.commit()
+                    if cur.rowcount == 0:
+                        self.send_json(404, {"error": "Petugas tidak ditemukan."})
+                        return
+                    sync_today_officers_to_state(conn)
+                    conn.commit()
+                finally:
+                    conn.close()
+            self.send_json(200, {"ok": True})
+            return
+
+        if path.startswith("/api/indicators/"):
+            id_str = path.rsplit("/", 1)[-1]
+            if not id_str.isdigit():
+                self.send_json(400, {"error": "ID tidak valid."})
+                return
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    cur = conn.execute("DELETE FROM rating_indicators WHERE id = ?", (int(id_str),))
+                    conn.commit()
+                    if cur.rowcount == 0:
+                        self.send_json(404, {"error": "Indikator tidak ditemukan."})
+                        return
+                finally:
+                    conn.close()
+            self.send_json(200, {"ok": True})
+            return
+
+        self.send_json(404, {"error": "API endpoint tidak ditemukan"})
+
+
+def main():
+    global SERVER_PORT
+    SERVER_PORT = int(os.environ.get("PORT", sys.argv[1] if len(sys.argv) > 1 else 8080))
+    init_db()
+    start_reset_watcher()
+    lan_ip = get_lan_ip()
+    server = ThreadingHTTPServer(("0.0.0.0", SERVER_PORT), KioskRequestHandler)
+    print("============================================================")
+    print(" PASTI JAKSEL - BPS Jakarta Selatan Kiosk & Database Server")
+    print(f" Kiosk    : http://localhost:{SERVER_PORT}/index.html")
+    print(f" Display  : http://localhost:{SERVER_PORT}/display.html")
+    print(f" Operator : http://localhost:{SERVER_PORT}/operator.html")
+    print(f" Admin    : http://localhost:{SERVER_PORT}/admin.html")
+    print(f" Visitor  : http://{lan_ip}:{SERVER_PORT}/visitor.html")
+    print(f" SQLite   : {DB_PATH}")
+    print(" Reset Antrian Otomatis: Setiap hari pukul 17:00 WIB")
+    print("============================================================")
+    sys.stdout.flush()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nServer dihentikan.")
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

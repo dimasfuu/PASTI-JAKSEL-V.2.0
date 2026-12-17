@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Menu Admin - PASTI JAKSEL BPS Jakarta Selatan</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/theme.css" />
+  <link rel="stylesheet" href="css/admin.css" />
+</head>
+<body class="admin-page">
+  <header class="top-ribbon">
+    <div class="ribbon-inner">
+      <div class="brand-wrap" id="brand-header"></div>
+
+      <div class="ribbon-right">
+        <div class="clock-box">
+          <div class="clock-time" id="ribbon-clock">--:--:-- WIB</div>
+          <div class="clock-date" id="ribbon-date">-</div>
+        </div>
+        <div class="ribbon-actions">
+          <a href="index.html" class="btn-compact">Halaman Kiosk</a>
+          <button type="button" class="btn-compact btn-extend" id="btn-open-display">Buka Layar Antrian</button>
+          <a href="operator.html" class="btn-compact" id="btn-switch-operator" style="display: none;">Menu Operator</a>
+          <button type="button" class="btn-compact" id="btn-logout" style="display: none;">Logout</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Admin Auth Gate -->
+  <section class="admin-login-gate" id="admin-login-gate" style="display: none;">
+    <div class="admin-login-box">
+      <div class="modal-header">
+        <h3>Login Menu Admin PASTI JAKSEL</h3>
+      </div>
+      <form class="modal-body" id="admin-login-form">
+        <div class="form-hint">
+          Masuk dengan akun Admin atau Multi-Role:<br />
+          &bull; Admin: <strong>admin</strong> / <strong>admin123</strong><br />
+          &bull; Multi-Role: <strong>supervisor</strong> / <strong>bpsjaksel</strong>
+        </div>
+        <div class="form-error" id="admin-login-error"></div>
+        <div class="form-group">
+          <label for="admin-username">Username</label>
+          <input type="text" id="admin-username" class="form-control" placeholder="admin" required />
+        </div>
+        <div class="form-group">
+          <label for="admin-password">Kata Sandi</label>
+          <input type="password" id="admin-password" class="form-control" placeholder="Masukkan kata sandi" required />
+        </div>
+        <button type="submit" class="btn-primary" style="width: 100%;">Masuk ke Menu Admin</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Main Admin Workspace -->
+  <main class="admin-main" id="admin-workspace" style="display: none;">
+    <section class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">Antrian Siklus Hari Ini</div>
+        <div class="stat-value" id="stat-total">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Sedang Menunggu</div>
+        <div class="stat-value" id="stat-waiting">0</div>
+      </div>
+      <div class="stat-card green">
+        <div class="stat-label">Sedang Dilayani</div>
+        <div class="stat-value" id="stat-serving">---</div>
+      </div>
+      <div class="stat-card green">
+        <div class="stat-label">Selesai Hari Ini</div>
+        <div class="stat-value" id="stat-completed">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Total Petugas Terdaftar</div>
+        <div class="stat-value" id="stat-officers">0</div>
+      </div>
+    </section>
+
+    <!-- Admin Navigation Tabs -->
+    <nav class="admin-tabs" aria-label="Menu Admin">
+      <div class="admin-tab-buttons">
+        <button type="button" class="admin-tab-btn active" data-tab="officers" id="tab-btn-officers">Petugas</button>
+        <button type="button" class="admin-tab-btn" data-tab="schedule" id="tab-btn-schedule">Jadwal &amp; Matrik Piket</button>
+        <button type="button" class="admin-tab-btn" data-tab="ratings" id="tab-btn-ratings">Akses Penilaian Layanan</button>
+        <button type="button" class="admin-tab-btn" data-tab="guestbook" id="tab-btn-guestbook">Database Pengunjung</button>
+        <button type="button" class="admin-tab-btn" data-tab="settings" id="tab-btn-settings">Pengaturan Layar &amp; Printer</button>
+      </div>
+      <div class="admin-user-pill" id="admin-user-badge">Admin: -</div>
+    </nav>
+
+    <!-- Tab 1: Petugas (5a) -->
+    <section class="tab-panel active" id="tab-officers">
+      <div class="admin-grid">
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>Daftar Petugas Piket / Operator</h2>
+            <div class="inline-row">
+              <button type="button" class="btn-primary btn-compact-primary" id="btn-add-officer">+ Tambah Petugas</button>
+              <button type="button" class="btn-compact" id="btn-refresh-officers">Muat Ulang</button>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div class="data-table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Foto</th>
+                    <th>Nama Lengkap</th>
+                    <th>NIP</th>
+                    <th>Email</th>
+                    <th>Jabatan</th>
+                    <th>Role</th>
+                    <th>WhatsApp</th>
+                    <th>Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="officers-table-body">
+                  <tr><td colspan="8" style="text-align:center; padding:24px; color:var(--text-soft);">Memuat data petugas...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-card" id="officer-form-card">
+          <div class="panel-header">
+            <h2 id="officer-form-title">Tambah Petugas Piket / Operator</h2>
+          </div>
+          <form class="panel-body" id="form-officer-crud">
+            <input type="hidden" id="off-edit-id" value="" />
+            <div class="form-group">
+              <label for="off-photo-file">Foto Petugas</label>
+              <div class="officer-photo-uploader">
+                <div class="officer-photo-preview" id="off-photo-preview" aria-label="Pratinjau Foto Petugas">
+                  <span class="officer-photo-placeholder">Foto</span>
+                </div>
+                <div class="officer-photo-controls">
+                  <input type="file" id="off-photo-file" class="form-control" accept="image/png,image/jpeg,image/webp" />
+                  <div class="form-hint" style="margin: 6px 0 0; font-size: 0.76rem;">
+                    Opsional • Format JPG/PNG/WebP, otomatis dipotong persegi (256&times;256 px).
+                  </div>
+                  <button type="button" class="btn-compact" id="btn-clear-off-photo" style="display: none; margin-top: 6px;">Hapus Foto</button>
+                </div>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="off-name">Nama Lengkap</label>
+              <input type="text" id="off-name" class="form-control" placeholder="Contoh: Siti Rahmawati, S.ST." required />
+            </div>
+            <div class="form-group">
+              <label for="off-nip">NIP</label>
+              <input type="text" id="off-nip" class="form-control" placeholder="Contoh: 199208152014122001" required />
+            </div>
+            <div class="form-group">
+              <label for="off-email">Email</label>
+              <input type="email" id="off-email" class="form-control" placeholder="nama@bps.go.id" required />
+            </div>
+            <div class="form-group">
+              <label for="off-position">Jabatan</label>
+              <input type="text" id="off-position" class="form-control" placeholder="Contoh: Statistisi Ahli Pertama" required />
+            </div>
+            <div class="form-group">
+              <label for="off-whatsapp">Nomor WhatsApp Aktif</label>
+              <input type="tel" id="off-whatsapp" class="form-control" placeholder="Contoh: 081211112201" required />
+            </div>
+            <div class="form-group">
+              <label>Role Petugas (bisa pilih lebih dari 1)</label>
+              <div class="role-checkbox-group">
+                <label class="role-checkbox-item">
+                  <input type="checkbox" id="off-role-operator" value="operator" checked />
+                  <span>Operator</span>
+                </label>
+                <label class="role-checkbox-item">
+                  <input type="checkbox" id="off-role-admin" value="admin" />
+                  <span>Admin</span>
+                </label>
+              </div>
+            </div>
+            <div class="inline-row">
+              <button type="submit" class="btn-primary" id="btn-save-officer">Simpan Petugas</button>
+              <button type="button" class="btn-secondary" id="btn-cancel-officer" style="display: none;">Batal Edit</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Jadwal & Matrik Piket (5b) -->
+    <section class="tab-panel" id="tab-schedule">
+      <div class="schedule-top-grid">
+        <!-- Ganti Petugas Piket Hari Ini -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>Petugas Piket Hari Ini &amp; Penggantian</h2>
+            <span class="info-pill green" id="sched-today-date">-</span>
+          </div>
+          <div class="panel-body">
+            <div class="today-duty-cards">
+              <div class="duty-slot-card">
+                <div class="slot-label">Petugas Piket 1</div>
+                <div class="slot-name" id="sched-today-p1">-</div>
+              </div>
+              <div class="duty-slot-card">
+                <div class="slot-label">Petugas Piket 2</div>
+                <div class="slot-name" id="sched-today-p2">-</div>
+              </div>
+            </div>
+
+            <form id="form-replace-today" style="border-top: 1px dashed var(--blue-border); padding-top: 14px;">
+              <h3 class="queue-section-title">Ganti Petugas Piket Hari Ini</h3>
+              <div style="display: grid; grid-template-columns: 0.7fr 1.3fr; gap: 10px;">
+                <div class="form-group">
+                  <label for="rep-slot">Slot Petugas</label>
+                  <select id="rep-slot" class="form-control">
+                    <option value="1">Petugas 1</option>
+                    <option value="2">Petugas 2</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="rep-officer-id">Petugas Pengganti</label>
+                  <select id="rep-officer-id" class="form-control" required></select>
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="rep-reason">Alasan Penggantian</label>
+                <input type="text" id="rep-reason" class="form-control" placeholder="Contoh: Tugas dinas luar / Izin sakit / Rapat koordinasi" required />
+              </div>
+              <button type="submit" class="btn-primary" style="width: 100%;">Terapkan Penggantian Petugas Hari Ini</button>
+            </form>
+          </div>
+        </div>
+
+        <!-- Opsi 2: Ekspor Template & Impor Excel -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>Opsi 2: Ekspor Template &amp; Impor Jadwal Excel (.xlsx)</h2>
+          </div>
+          <div class="panel-body">
+            <div class="form-hint">
+              Unduh template Excel bulanan (sudah berisi daftar petugas dan format tanggal), isi kolom Petugas 1 &amp; Petugas 2 dengan NIP atau Nama Petugas, lalu impor kembali untuk penugasan otomatis.
+            </div>
+            <div class="inline-row" style="margin-bottom: 16px;">
+              <a href="/api/schedule/template.xlsx" class="btn-secondary" id="btn-download-template" download>
+                Unduh Template Excel (.xlsx)
+              </a>
+            </div>
+
+            <div class="form-group">
+              <label for="input-import-xlsx">Pilih File Excel Jadwal (.xlsx)</label>
+              <input type="file" id="input-import-xlsx" class="form-control" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+            </div>
+            <button type="button" class="btn-primary" id="btn-import-xlsx" style="width: 100%;">Impor Jadwal dari Excel</button>
+            <div class="file-status" id="xlsx-import-status"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Opsi 1: Kalendar Interaktif (2 Petugas per Tanggal) -->
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2>Opsi 1: Kalendar Interaktif Matrik Piket (2 Petugas per Tanggal)</h2>
+          <div class="inline-row">
+            <button type="button" class="btn-compact" id="btn-cal-prev">&larr; Bulan Sebelumnya</button>
+            <strong id="cal-month-label" style="min-width: 150px; text-align: center; color: var(--blue-dark);">-</strong>
+            <button type="button" class="btn-compact" id="btn-cal-next">Bulan Berikutnya &rarr;</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="calendar-grid" id="schedule-calendar-grid"></div>
+        </div>
+      </div>
+
+      <!-- Riwayat Penggantian Petugas Piket -->
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2>Riwayat Penggantian Petugas Piket</h2>
+        </div>
+        <div class="panel-body">
+          <div class="data-table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Tanggal Piket</th>
+                  <th>Slot</th>
+                  <th>Petugas Semula</th>
+                  <th>Petugas Pengganti</th>
+                  <th>Alasan Penggantian</th>
+                  <th>Diubah Oleh</th>
+                </tr>
+              </thead>
+              <tbody id="replacement-history-body">
+                <tr><td colspan="6" style="text-align:center; padding:18px; color:var(--text-soft);">Belum ada riwayat penggantian petugas.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: Akses Penilaian Layanan (5c) -->
+    <section class="tab-panel" id="tab-ratings">
+      <!-- Top: Form Kustomisasi Pertanyaan Penilaian -->
+      <div class="admin-grid">
+        <section class="panel-card">
+          <div class="panel-header">
+            <h2>Daftar Pertanyaan / Indikator Penilaian Layanan</h2>
+          </div>
+          <div class="panel-body">
+            <div class="indicator-admin-list" id="admin-indicator-list"></div>
+          </div>
+        </section>
+
+        <section class="panel-card">
+          <div class="panel-header">
+            <h2 id="indicator-form-title">Kustomisasi / Tambah Pertanyaan Penilaian</h2>
+          </div>
+          <form class="panel-body" id="form-indicator">
+            <input type="hidden" id="ind-edit-id" value="" />
+            <div class="form-group">
+              <label for="ind-title">Pertanyaan / Judul Indikator</label>
+              <input type="text" id="ind-title" class="form-control" placeholder="Contoh: Kejelasan Informasi & Kualitas Data" required />
+            </div>
+            <div class="form-group">
+              <label for="ind-desc">Keterangan / Deskripsi</label>
+              <input type="text" id="ind-desc" class="form-control" placeholder="Penjelasan singkat untuk pengunjung" />
+            </div>
+            <div class="inline-row" style="margin-bottom: 14px;">
+              <div style="width: 110px;">
+                <label for="ind-order" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:4px;">Urutan</label>
+                <input type="number" id="ind-order" class="form-control" value="1" min="1" />
+              </div>
+              <label class="checkbox-row" style="margin: 18px 0 0;">
+                <input type="checkbox" id="ind-active" checked />
+                <span>Aktif ditampilkan ke pengunjung</span>
+              </label>
+            </div>
+            <div class="inline-row">
+              <button type="submit" class="btn-primary" id="btn-save-indicator">Simpan Pertanyaan</button>
+              <button type="button" class="btn-secondary" id="btn-cancel-indicator" style="display: none;">Batal Edit</button>
+            </div>
+          </form>
+        </section>
+      </div>
+
+      <!-- Bottom: Tabel Hasil Penilaian Pengunjung -->
+      <section class="panel-card">
+        <div class="panel-header">
+          <h2>Tabel Hasil Penilaian Pengunjung</h2>
+          <button type="button" class="btn-compact" id="btn-refresh-ratings">Muat Ulang</button>
+        </div>
+        <div class="panel-body">
+          <div class="rating-summary-banner">
+            <div>
+              <div style="font-size: 0.76rem; font-weight: 800; text-transform: uppercase; color: var(--text-soft);">Rata-rata Indeks Kepuasan</div>
+              <div class="rating-big-score" id="rating-overall-avg">0.00 / 5.00</div>
+            </div>
+            <div style="text-align: right;">
+              <div style="font-size: 0.76rem; font-weight: 800; text-transform: uppercase; color: var(--text-soft);">Total Responden</div>
+              <div style="font-size: 1.6rem; font-weight: 900; color: var(--blue-dark);" id="rating-total-count">0</div>
+            </div>
+          </div>
+
+          <h3 class="queue-section-title">Rata-rata Per Indikator</h3>
+          <div id="rating-indicator-bars" style="margin-bottom: 18px;"></div>
+
+          <div class="db-toolbar">
+            <div class="inline-row">
+              <input type="date" id="adm-rate-from" class="form-control" style="width: auto;" />
+              <input type="date" id="adm-rate-to" class="form-control" style="width: auto;" />
+              <select id="adm-rate-size" class="form-control" style="width: auto;">
+                <option value="5">5 baris</option>
+                <option value="10" selected>10 baris</option>
+                <option value="25">25 baris</option>
+              </select>
+              <button type="button" class="btn-secondary" id="btn-adm-filter-ratings">Filter</button>
+            </div>
+          </div>
+
+          <div class="data-table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Waktu</th>
+                  <th>Antrian</th>
+                  <th>Nama Pengunjung</th>
+                  <th>Petugas</th>
+                  <th>Skor Rata2</th>
+                  <th>Komentar</th>
+                </tr>
+              </thead>
+              <tbody id="ratings-table-body">
+                <tr><td colspan="6" style="text-align:center; padding:20px; color:var(--text-soft);">Belum ada penilaian masuk.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="inline-row" style="justify-content: space-between; margin-top: 12px;">
+            <span id="adm-rate-page-info" style="font-size: 0.82rem; font-weight: 700; color: var(--text-muted);">Halaman 1</span>
+            <div class="inline-row">
+              <button type="button" class="btn-compact" id="btn-adm-prev-rate">Sebelumnya</button>
+              <button type="button" class="btn-compact" id="btn-adm-next-rate">Berikutnya</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <!-- Tab 4: Database Pengunjung -->
+    <section class="tab-panel" id="tab-guestbook">
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2>Database Pengunjung (Buku Tamu Digital)</h2>
+          <div class="db-badges">
+            <span class="info-pill" id="gb-total-badge">Total: 0</span>
+            <span class="info-pill green" id="gb-today-badge">Hari Ini: 0</span>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="db-toolbar">
+            <div class="db-search-wrap">
+              <input type="text" id="gb-search-input" class="form-control" placeholder="Cari nama, WhatsApp, pekerjaan, keperluan, tiket..." />
+              <button type="button" class="btn-secondary" id="btn-gb-search">Cari</button>
+            </div>
+            <div class="inline-row">
+              <button type="button" class="btn-compact" id="btn-gb-refresh">Muat Ulang</button>
+              <a href="/api/guestbook/export.csv" class="btn-compact btn-extend" download="database_pengunjung_pasti_jaksel.csv">Export CSV</a>
+            </div>
+          </div>
+
+          <div class="data-table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Waktu</th>
+                  <th>Antrian</th>
+                  <th>Nama Lengkap</th>
+                  <th>JK / Usia</th>
+                  <th>Pekerjaan</th>
+                  <th>WhatsApp</th>
+                  <th>Alamat / Instansi</th>
+                  <th>Keperluan</th>
+                  <th>TTD</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="guestbook-table-body">
+                <tr><td colspan="10" style="text-align:center; padding:24px; color:var(--text-soft);">Memuat data pengunjung...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 5: Pengaturan Layar & Printer -->
+    <section class="tab-panel" id="tab-settings">
+      <div class="admin-grid">
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>Running Text Jam Pelayanan &amp; Tampilan Layar</h2>
+          </div>
+          <form class="panel-body" id="form-officer">
+            <div class="form-group">
+              <label for="input-officer-name">Nama Petugas Tampil di Layar (Sinkron Otomatis dari Jadwal Hari Ini)</label>
+              <input type="text" id="input-officer-name" class="form-control" required />
+            </div>
+            <div class="form-group">
+              <label for="input-officer-role">Keterangan Jabatan</label>
+              <input type="text" id="input-officer-role" class="form-control" />
+            </div>
+            <div class="form-group">
+              <label for="input-running-text">Running Text Jam Pelayanan Operasional</label>
+              <textarea id="input-running-text" class="form-control" rows="3"></textarea>
+            </div>
+            <button type="submit" class="btn-primary" style="width: 100%;">Simpan Pengaturan Tampilan</button>
+          </form>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 18px;">
+          <div class="panel-card">
+            <div class="panel-header"><h2>Video Promosi Layanan Statistik</h2></div>
+            <div class="panel-body">
+              <div class="form-group">
+                <label for="select-promo-mode">Sumber Tampilan Promosi</label>
+                <select id="select-promo-mode" class="form-control">
+                  <option value="slideshow">Slideshow Promosi Bawaan PST</option>
+                  <option value="local_file">Upload Video Lokal (.mp4 / .webm)</option>
+                  <option value="url">URL Video Langsung / Link YouTube</option>
+                </select>
+              </div>
+              <div class="form-group" id="group-promo-file" style="display: none;">
+                <label for="input-promo-file">Pilih File Video (.mp4 / .webm)</label>
+                <input type="file" id="input-promo-file" class="form-control" accept="video/mp4,video/webm,video/*" />
+                <div class="file-status" id="promo-file-status"></div>
+              </div>
+              <div class="form-group" id="group-promo-url" style="display: none;">
+                <label for="input-promo-url">URL Video (.mp4 / YouTube)</label>
+                <input type="url" id="input-promo-url" class="form-control" />
+              </div>
+              <label class="checkbox-row">
+                <input type="checkbox" id="check-promo-muted" />
+                <span>Bisukan audio video promosi</span>
+              </label>
+              <button type="button" class="btn-primary" id="btn-save-promo" style="width: 100%;">Terapkan Video Promosi</button>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-header"><h2>Printer Thermal, Link QR &amp; Reset</h2></div>
+            <div class="panel-body">
+              <div class="form-group">
+                <label for="select-paper-width">Ukuran Kertas Thermal</label>
+                <select id="select-paper-width" class="form-control">
+                  <option value="80mm">Thermal 80mm</option>
+                  <option value="58mm">Thermal 58mm</option>
+                </select>
+              </div>
+              <label class="checkbox-row">
+                <input type="checkbox" id="check-auto-print" />
+                <span>Otomatis buka dialog cetak saat mencetak nomor antrian</span>
+              </label>
+              <button type="button" class="btn-secondary" id="btn-save-printer" style="width: 100%; margin-bottom: 14px;">Simpan Pengaturan Printer</button>
+
+              <div class="form-hint" id="lan-url-hint">Mendeteksi IP LAN...</div>
+              <div class="form-group">
+                <label for="input-external-url">Link Dasar QR Code</label>
+                <input type="url" id="input-external-url" class="form-control" placeholder="http://192.168.x.x:8080" />
+              </div>
+              <div class="inline-row">
+                <button type="button" class="btn-secondary" id="btn-use-lan-ip">Gunakan IP LAN</button>
+                <button type="button" class="btn-primary" id="btn-save-external-url">Simpan Link QR</button>
+              </div>
+
+              <div class="danger-zone">
+                <span style="font-size: 0.82rem; color: var(--text-muted); font-weight: 600;">Reset manual (otomatis setiap 17:00 WIB)</span>
+                <button type="button" class="btn-danger" id="btn-reset-queue">Reset Antrian Sekarang</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Calendar Date Assignment Modal -->
+  <div class="modal-backdrop" id="schedule-modal" aria-hidden="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="sched-modal-title">Atur Petugas Piket</h3>
+        <button type="button" class="modal-close" id="btn-close-sched-modal" aria-label="Tutup">&times;</button>
+      </div>
+      <form class="modal-body" id="form-schedule-date">
+        <input type="hidden" id="sched-modal-date" />
+        <div class="form-group">
+          <label for="sched-modal-p1">Petugas Piket 1</label>
+          <select id="sched-modal-p1" class="form-control"></select>
+        </div>
+        <div class="form-group">
+          <label for="sched-modal-p2">Petugas Piket 2</label>
+          <select id="sched-modal-p2" class="form-control"></select>
+        </div>
+        <button type="submit" class="btn-primary" style="width: 100%;">Simpan Jadwal Tanggal Ini</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Signature Preview Modal -->
+  <div class="modal-backdrop" id="sig-modal" aria-hidden="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="sig-modal-title">Tanda Tangan Pengunjung</h3>
+        <button type="button" class="modal-close" id="btn-close-sig" aria-label="Tutup">&times;</button>
+      </div>
+      <div class="modal-body">
+        <img id="sig-modal-img" class="sig-zoom-img" alt="Tanda Tangan Digital" />
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="js/logo.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/admin.js"></script>
+  <script src="js/chatbot.js"></script>
+</body>
+</html>
