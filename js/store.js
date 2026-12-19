@@ -570,9 +570,6 @@
         body: JSON.stringify({ username: username, password: password })
       });
     },
-    getDemoAccounts: function () {
-      return apiFetch("/api/auth/demo-accounts");
-    },
     getDashboardStats: function () {
       return apiFetch("/api/dashboard/stats");
     },

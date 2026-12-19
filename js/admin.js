@@ -34,6 +34,7 @@
   var btnAddOfficer = document.getElementById("btn-add-officer");
   var offFormTitle = document.getElementById("officer-form-title");
   var offEditId = document.getElementById("off-edit-id");
+  var offFormError = document.getElementById("officer-form-error");
   var offPhotoPreview = document.getElementById("off-photo-preview");
   var offPhotoFile = document.getElementById("off-photo-file");
   var btnClearOffPhoto = document.getElementById("btn-clear-off-photo");
@@ -44,6 +45,11 @@
   var offWhatsapp = document.getElementById("off-whatsapp");
   var offRoleOperator = document.getElementById("off-role-operator");
   var offRoleAdmin = document.getElementById("off-role-admin");
+  var offUsername = document.getElementById("off-username");
+  var offPassword = document.getElementById("off-password");
+  var offPasswordReqMark = document.getElementById("off-password-req-mark");
+  var offPasswordHint = document.getElementById("off-password-hint");
+  var btnToggleOffPassword = document.getElementById("btn-toggle-off-password");
   var btnSaveOfficer = document.getElementById("btn-save-officer");
   var btnCancelOfficer = document.getElementById("btn-cancel-officer");
 
@@ -384,6 +390,50 @@
     });
   }
 
+  var OFFICER_INPUT_FIELDS = [offName, offNip, offEmail, offPosition, offWhatsapp, offUsername, offPassword];
+
+  function clearOfficerFormError() {
+    if (offFormError) {
+      offFormError.textContent = "";
+      offFormError.classList.remove("show");
+    }
+    OFFICER_INPUT_FIELDS.forEach(function (el) {
+      if (el) el.classList.remove("is-invalid");
+    });
+  }
+
+  function showOfficerFormError(message, fieldEl) {
+    clearOfficerFormError();
+    if (offFormError) {
+      offFormError.textContent = message;
+      offFormError.classList.add("show");
+    }
+    if (fieldEl) {
+      fieldEl.classList.add("is-invalid");
+      fieldEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      fieldEl.focus();
+    }
+    showToast(message);
+  }
+
+  OFFICER_INPUT_FIELDS.forEach(function (el) {
+    if (!el) return;
+    el.addEventListener("input", function () {
+      el.classList.remove("is-invalid");
+      if (offFormError && offFormError.classList.contains("show")) {
+        offFormError.classList.remove("show");
+      }
+    });
+  });
+
+  if (btnToggleOffPassword && offPassword) {
+    btnToggleOffPassword.addEventListener("click", function () {
+      var isHidden = offPassword.type === "password";
+      offPassword.type = isHidden ? "text" : "password";
+      btnToggleOffPassword.textContent = isHidden ? "Sembunyikan" : "Lihat";
+    });
+  }
+
   function resetOfficerForm() {
     offEditId.value = "";
     offFormTitle.textContent = "Tambah Petugas Piket / Operator";
@@ -395,10 +445,22 @@
     offEmail.value = "";
     offPosition.value = "";
     offWhatsapp.value = "";
+    if (offUsername) offUsername.value = "";
+    if (offPassword) {
+      offPassword.value = "";
+      offPassword.type = "password";
+      offPassword.required = true;
+    }
+    if (btnToggleOffPassword) btnToggleOffPassword.textContent = "Lihat";
+    if (offPasswordReqMark) offPasswordReqMark.style.display = "inline";
+    if (offPasswordHint) {
+      offPasswordHint.textContent = "Minimal 6 karakter. Digunakan petugas untuk login ke aplikasi PASTI JAKSEL.";
+    }
     if (offRoleOperator) offRoleOperator.checked = true;
     if (offRoleAdmin) offRoleAdmin.checked = false;
     if (btnSaveOfficer) btnSaveOfficer.textContent = "Simpan Petugas";
     btnCancelOfficer.style.display = "none";
+    clearOfficerFormError();
   }
   btnCancelOfficer.addEventListener("click", resetOfficerForm);
 
@@ -436,10 +498,13 @@
             var avatarCell = hasPhoto
               ? '<td><img src="' + o.photo_data + '" alt="Foto ' + escapeHtml(o.full_name) + '" class="officer-avatar-img" data-name="' + escapeHtml(o.full_name) + '" title="Klik untuk memperbesar foto" /></td>'
               : '<td><div class="officer-avatar-initials" title="Belum ada foto">' + escapeHtml(getOfficerInitials(o.full_name)) + "</div></td>";
+            var usernameHtml = o.username
+              ? '<div class="officer-username-tag">@' + escapeHtml(o.username) + "</div>"
+              : "";
             return [
               "<tr>",
               "  " + avatarCell,
-              "  <td><strong>" + escapeHtml(o.full_name) + "</strong></td>",
+              "  <td><strong>" + escapeHtml(o.full_name) + "</strong>" + usernameHtml + "</td>",
               "  <td>" + escapeHtml(o.nip) + "</td>",
               "  <td>" + escapeHtml(o.email) + "</td>",
               "  <td>" + escapeHtml(o.position) + "</td>",
@@ -478,11 +543,30 @@
             offEmail.value = target.email;
             offPosition.value = target.position;
             offWhatsapp.value = target.whatsapp;
+            if (offUsername) offUsername.value = target.username || "";
+            if (offPassword) {
+              offPassword.value = "";
+              offPassword.type = "password";
+              offPassword.required = !target.username;
+            }
+            if (btnToggleOffPassword) btnToggleOffPassword.textContent = "Lihat";
+            if (target.username) {
+              if (offPasswordReqMark) offPasswordReqMark.style.display = "none";
+              if (offPasswordHint) {
+                offPasswordHint.textContent = "Kosongkan jika tidak ingin mengubah kata sandi.";
+              }
+            } else {
+              if (offPasswordReqMark) offPasswordReqMark.style.display = "inline";
+              if (offPasswordHint) {
+                offPasswordHint.textContent = "Petugas ini belum memiliki akun login. Isi username & kata sandi minimal 6 karakter.";
+              }
+            }
             var roles = Array.isArray(target.roles) ? target.roles : ["operator"];
             if (offRoleOperator) offRoleOperator.checked = roles.indexOf("operator") !== -1;
             if (offRoleAdmin) offRoleAdmin.checked = roles.indexOf("admin") !== -1;
             if (btnSaveOfficer) btnSaveOfficer.textContent = "Perbarui Petugas";
             btnCancelOfficer.style.display = "inline-flex";
+            clearOfficerFormError();
             highlightOfficerFormCard();
           });
         });
@@ -512,32 +596,106 @@
 
   document.getElementById("form-officer-crud").addEventListener("submit", function (ev) {
     ev.preventDefault();
+    clearOfficerFormError();
+
+    var editId = offEditId.value;
+    var existingTarget = editId
+      ? officersCache.find(function (x) { return String(x.id) === String(editId); })
+      : null;
+    var hasLinkedUser = Boolean(existingTarget && existingTarget.username);
+
+    var nameVal = offName.value.trim();
+    var nipVal = offNip.value.replace(/\s+/g, "");
+    var emailVal = offEmail.value.trim();
+    var positionVal = offPosition.value.trim();
+    var waVal = offWhatsapp.value.trim();
+    var waDigits = waVal.replace(/\D/g, "");
+    var usernameVal = offUsername ? offUsername.value.trim().toLowerCase() : "";
+    var passwordVal = offPassword ? offPassword.value.trim() : "";
+
+    if (nameVal.length < 3) {
+      showOfficerFormError("Nama Lengkap wajib diisi (minimal 3 karakter).", offName);
+      return;
+    }
+    if (!/^\d{8,20}$/.test(nipVal)) {
+      showOfficerFormError("NIP wajib diisi berupa angka 8 hingga 20 digit.", offNip);
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) {
+      showOfficerFormError("Email wajib diisi dengan format yang valid (contoh: nama@bps.go.id).", offEmail);
+      return;
+    }
+    if (positionVal.length < 2) {
+      showOfficerFormError("Jabatan wajib diisi.", offPosition);
+      return;
+    }
+    if (!((waDigits.indexOf("08") === 0 || waDigits.indexOf("628") === 0) && waDigits.length >= 10 && waDigits.length <= 15)) {
+      showOfficerFormError("Nomor WhatsApp aktif wajib diisi dengan format yang benar (contoh: 0812xxxxxxxx).", offWhatsapp);
+      return;
+    }
+
     var selectedRoles = [];
     if (offRoleOperator && offRoleOperator.checked) selectedRoles.push("operator");
     if (offRoleAdmin && offRoleAdmin.checked) selectedRoles.push("admin");
     if (selectedRoles.length === 0) {
-      showToast("Pilih minimal satu role petugas (Operator atau Admin).");
+      showOfficerFormError("Pilih minimal satu role petugas (Operator atau Admin).");
       return;
     }
+
+    if (!editId) {
+      if (!usernameVal) {
+        showOfficerFormError("Username login wajib diisi.", offUsername);
+        return;
+      }
+      if (!/^[a-z0-9._-]{3,32}$/.test(usernameVal)) {
+        showOfficerFormError("Username harus 3–32 karakter (huruf, angka, titik, underscore, atau tanda hubung, tanpa spasi).", offUsername);
+        return;
+      }
+      if (passwordVal.length < 6) {
+        showOfficerFormError("Kata sandi login wajib diisi minimal 6 karakter.", offPassword);
+        return;
+      }
+    } else {
+      if (usernameVal && !/^[a-z0-9._-]{3,32}$/.test(usernameVal)) {
+        showOfficerFormError("Username harus 3–32 karakter (huruf, angka, titik, underscore, atau tanda hubung, tanpa spasi).", offUsername);
+        return;
+      }
+      if (passwordVal && !usernameVal && !hasLinkedUser) {
+        showOfficerFormError("Username login wajib diisi untuk membuat akun login.", offUsername);
+        return;
+      }
+      if (passwordVal && passwordVal.length < 6) {
+        showOfficerFormError("Kata sandi login minimal 6 karakter.", offPassword);
+        return;
+      }
+      if (!hasLinkedUser && usernameVal && passwordVal.length < 6) {
+        showOfficerFormError("Kata sandi login wajib diisi minimal 6 karakter untuk membuat akun login baru.", offPassword);
+        return;
+      }
+    }
+
     var payload = {
-      full_name: offName.value.trim(),
-      nip: offNip.value.trim(),
-      email: offEmail.value.trim(),
-      position: offPosition.value.trim(),
-      whatsapp: offWhatsapp.value.trim(),
+      full_name: nameVal,
+      nip: nipVal,
+      email: emailVal,
+      position: positionVal,
+      whatsapp: waVal,
       roles: selectedRoles,
+      username: usernameVal,
+      password: passwordVal,
       photo_data: currentOfficerPhotoData
     };
-    var editId = offEditId.value;
     var req = editId ? API.updateOfficer(editId, payload) : API.createOfficer(payload);
     req
       .then(function () {
-        showToast(editId ? "Data petugas diperbarui." : "Petugas baru berhasil ditambahkan.");
+        showToast(editId ? "Data petugas dan akun login diperbarui." : "Petugas baru dan akun login berhasil ditambahkan.");
         resetOfficerForm();
         loadOfficers().then(loadSchedule);
         Store.syncFromServer();
       })
-      .catch(function (err) { showToast(err.message); });
+      .catch(function (err) {
+        showOfficerFormError(err.message);
+      });
   });
 
   // ==================== 5b. Jadwal & Matrik Piket (Kalendar + Excel + Replace Today) ====================

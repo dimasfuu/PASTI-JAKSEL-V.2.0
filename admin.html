@@ -37,15 +37,10 @@
         <h3>Login Menu Admin PASTI JAKSEL</h3>
       </div>
       <form class="modal-body" id="admin-login-form">
-        <div class="form-hint">
-          Masuk dengan akun Admin atau Multi-Role:<br />
-          &bull; Admin: <strong>admin</strong> / <strong>admin123</strong><br />
-          &bull; Multi-Role: <strong>supervisor</strong> / <strong>bpsjaksel</strong>
-        </div>
         <div class="form-error" id="admin-login-error"></div>
         <div class="form-group">
           <label for="admin-username">Username</label>
-          <input type="text" id="admin-username" class="form-control" placeholder="admin" required />
+          <input type="text" id="admin-username" class="form-control" placeholder="Masukkan username" autocomplete="username" required />
         </div>
         <div class="form-group">
           <label for="admin-password">Kata Sandi</label>
@@ -133,8 +128,9 @@
           <div class="panel-header">
             <h2 id="officer-form-title">Tambah Petugas Piket / Operator</h2>
           </div>
-          <form class="panel-body" id="form-officer-crud">
+          <form class="panel-body" id="form-officer-crud" novalidate>
             <input type="hidden" id="off-edit-id" value="" />
+            <div class="form-error" id="officer-form-error"></div>
             <div class="form-group">
               <label for="off-photo-file">Foto Petugas</label>
               <div class="officer-photo-uploader">
@@ -151,27 +147,27 @@
               </div>
             </div>
             <div class="form-group">
-              <label for="off-name">Nama Lengkap</label>
+              <label for="off-name">Nama Lengkap <span class="req-mark">*</span></label>
               <input type="text" id="off-name" class="form-control" placeholder="Contoh: Siti Rahmawati, S.ST." required />
             </div>
             <div class="form-group">
-              <label for="off-nip">NIP</label>
+              <label for="off-nip">NIP <span class="req-mark">*</span></label>
               <input type="text" id="off-nip" class="form-control" placeholder="Contoh: 199208152014122001" required />
             </div>
             <div class="form-group">
-              <label for="off-email">Email</label>
+              <label for="off-email">Email <span class="req-mark">*</span></label>
               <input type="email" id="off-email" class="form-control" placeholder="nama@bps.go.id" required />
             </div>
             <div class="form-group">
-              <label for="off-position">Jabatan</label>
+              <label for="off-position">Jabatan <span class="req-mark">*</span></label>
               <input type="text" id="off-position" class="form-control" placeholder="Contoh: Statistisi Ahli Pertama" required />
             </div>
             <div class="form-group">
-              <label for="off-whatsapp">Nomor WhatsApp Aktif</label>
+              <label for="off-whatsapp">Nomor WhatsApp Aktif <span class="req-mark">*</span></label>
               <input type="tel" id="off-whatsapp" class="form-control" placeholder="Contoh: 081211112201" required />
             </div>
             <div class="form-group">
-              <label>Role Petugas (bisa pilih lebih dari 1)</label>
+              <label>Role Petugas (bisa pilih lebih dari 1) <span class="req-mark">*</span></label>
               <div class="role-checkbox-group">
                 <label class="role-checkbox-item">
                   <input type="checkbox" id="off-role-operator" value="operator" checked />
@@ -181,6 +177,23 @@
                   <input type="checkbox" id="off-role-admin" value="admin" />
                   <span>Admin</span>
                 </label>
+              </div>
+            </div>
+            <div class="officer-cred-box">
+              <div class="officer-cred-title">Akun Login Aplikasi</div>
+              <div class="form-group">
+                <label for="off-username">Username Login <span class="req-mark">*</span></label>
+                <input type="text" id="off-username" class="form-control" placeholder="Contoh: siti.rahmawati" autocomplete="off" required />
+              </div>
+              <div class="form-group" style="margin-bottom: 0;">
+                <label for="off-password">Kata Sandi Login <span class="req-mark" id="off-password-req-mark">*</span></label>
+                <div class="password-input-wrap">
+                  <input type="password" id="off-password" class="form-control" placeholder="Minimal 6 karakter" autocomplete="new-password" required />
+                  <button type="button" class="btn-compact" id="btn-toggle-off-password">Lihat</button>
+                </div>
+                <div class="form-hint" id="off-password-hint" style="margin: 6px 0 0; font-size: 0.76rem;">
+                  Minimal 6 karakter. Digunakan petugas untuk login ke aplikasi PASTI JAKSEL.
+                </div>
               </div>
             </div>
             <div class="inline-row">

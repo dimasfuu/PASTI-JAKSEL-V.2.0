@@ -1296,6 +1296,26 @@ def ensure_officer_columns(cur):
         )
     if "photo_data" not in cols:
         cur.execute("ALTER TABLE officers ADD COLUMN photo_data TEXT DEFAULT ''")
+    if "username" not in cols:
+        cur.execute("ALTER TABLE officers ADD COLUMN username TEXT DEFAULT ''")
+
+    missing = cur.execute(
+        "SELECT id, nip, email FROM officers WHERE COALESCE(username, '') = ''"
+    ).fetchall()
+    for off in missing:
+        nip_val = str(off["nip"] or "").strip()
+        email_val = str(off["email"] or "").strip()
+        if not nip_val and not email_val:
+            continue
+        matched_user = cur.execute(
+            "SELECT username FROM users WHERE (nip != '' AND nip = ?) OR LOWER(email) = LOWER(?) LIMIT 1",
+            (nip_val, email_val),
+        ).fetchone()
+        if matched_user and matched_user["username"]:
+            cur.execute(
+                "UPDATE officers SET username = ? WHERE id = ?",
+                (matched_user["username"], off["id"]),
+            )
 
 
 def parse_roles_input(raw_roles):
@@ -1323,6 +1343,81 @@ def sanitize_photo_data(raw_val):
     return val
 
 
+def validate_officer_payload(data, existing=None, has_linked_user=False):
+    """Validate officer profile fields and login credentials; raise ValueError with Bahasa Indonesia message."""
+    is_edit = existing is not None
+    full_name = str(data.get("full_name", existing["full_name"] if is_edit else "")).strip()
+    nip_raw = data.get("nip", existing["nip"] if is_edit else "")
+    nip = re.sub(r"\s+", "", str(nip_raw or ""))
+    email = str(data.get("email", existing["email"] if is_edit else "")).strip()
+    position = str(data.get("position", existing["position"] if is_edit else "")).strip()
+    whatsapp = str(data.get("whatsapp", existing["whatsapp"] if is_edit else "")).strip()
+
+    if len(full_name) < 3:
+        raise ValueError("Nama Lengkap wajib diisi (minimal 3 karakter).")
+    if not re.fullmatch(r"\d{8,20}", nip):
+        raise ValueError("NIP wajib diisi berupa angka 8 hingga 20 digit.")
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        raise ValueError("Email wajib diisi dengan format yang valid (contoh: nama@bps.go.id).")
+    if len(position) < 2:
+        raise ValueError("Jabatan wajib diisi.")
+    wa_digits = re.sub(r"\D", "", whatsapp)
+    if not ((wa_digits.startswith("08") or wa_digits.startswith("628")) and 10 <= len(wa_digits) <= 15):
+        raise ValueError("Nomor WhatsApp aktif wajib diisi dengan format yang benar (contoh: 0812xxxxxxxx).")
+
+    if is_edit and "roles" not in data:
+        try:
+            clean_roles = parse_roles_input(json.loads(existing["roles_json"] or '["operator"]'))
+        except ValueError:
+            clean_roles = ["operator"]
+    else:
+        clean_roles = parse_roles_input(data.get("roles"))
+    if not clean_roles:
+        raise ValueError("Pilih minimal satu role petugas (Admin atau Operator).")
+
+    if is_edit and "photo_data" not in data:
+        photo_data = existing["photo_data"] or ""
+    else:
+        photo_data = sanitize_photo_data(data.get("photo_data"))
+
+    existing_username = str(existing["username"] or "").strip().lower() if is_edit else ""
+    if is_edit and "username" not in data:
+        username = existing_username
+    else:
+        username = str(data.get("username", "") or "").strip().lower()
+    password = str(data.get("password", "") or "").strip()
+
+    if not is_edit:
+        if not username:
+            raise ValueError("Username login wajib diisi.")
+        if not re.fullmatch(r"[a-z0-9._-]{3,32}", username):
+            raise ValueError("Username harus 3–32 karakter (huruf, angka, titik, underscore, atau tanda hubung, tanpa spasi).")
+        if len(password) < 6:
+            raise ValueError("Kata sandi login wajib diisi minimal 6 karakter.")
+    else:
+        if username and not re.fullmatch(r"[a-z0-9._-]{3,32}", username):
+            raise ValueError("Username harus 3–32 karakter (huruf, angka, titik, underscore, atau tanda hubung, tanpa spasi).")
+        if password and not username and not has_linked_user:
+            raise ValueError("Username login wajib diisi untuk membuat akun login.")
+        if password and len(password) < 6:
+            raise ValueError("Kata sandi login minimal 6 karakter.")
+        if not has_linked_user and username and len(password) < 6:
+            raise ValueError("Kata sandi login wajib diisi minimal 6 karakter untuk membuat akun login baru.")
+
+    return {
+        "full_name": full_name,
+        "nip": nip,
+        "email": email,
+        "position": position,
+        "whatsapp": whatsapp,
+        "roles": clean_roles,
+        "roles_json": json.dumps(clean_roles),
+        "photo_data": photo_data,
+        "username": username,
+        "password": password,
+    }
+
+
 def officer_to_dict(row):
     d = row_to_dict(row)
     if d is None:
@@ -1333,6 +1428,7 @@ def officer_to_dict(row):
         roles = ["operator"]
     d["roles"] = roles if isinstance(roles, list) and roles else ["operator"]
     d["photo_data"] = d.get("photo_data") or ""
+    d["username"] = d.get("username") or ""
     return d
 
 
@@ -1651,6 +1747,7 @@ def init_db():
                     whatsapp TEXT NOT NULL,
                     roles_json TEXT NOT NULL DEFAULT '["operator"]',
                     photo_data TEXT DEFAULT '',
+                    username TEXT DEFAULT '',
                     active INTEGER DEFAULT 1,
                     created_at {ts_type} NOT NULL
                 )
@@ -2055,25 +2152,6 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                     "results": results,
                 },
             )
-            return
-
-        if path == "/api/auth/demo-accounts":
-            with DB_LOCK:
-                conn = get_db_connection()
-                try:
-                    rows = conn.execute("SELECT username, full_name, roles_json, password FROM users WHERE active = 1 ORDER BY id ASC").fetchall()
-                    accounts = [
-                        {
-                            "username": r["username"],
-                            "full_name": r["full_name"],
-                            "roles": json.loads(r["roles_json"]),
-                            "password": r["password"],
-                        }
-                        for r in rows
-                    ]
-                    self.send_json(200, {"accounts": accounts})
-                finally:
-                    conn.close()
             return
 
         if path == "/api/state":
@@ -2841,43 +2919,58 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if path == "/api/officers":
-            full_name = str(data.get("full_name", "")).strip()
-            nip = str(data.get("nip", "")).strip()
-            email = str(data.get("email", "")).strip()
-            position = str(data.get("position", "")).strip()
-            whatsapp = str(data.get("whatsapp", "")).strip()
-            clean_roles = parse_roles_input(data.get("roles"))
             try:
-                photo_data = sanitize_photo_data(data.get("photo_data"))
+                v = validate_officer_payload(data, existing=None, has_linked_user=False)
             except ValueError as exc:
                 self.send_json(400, {"error": str(exc)})
                 return
-            if not all([full_name, nip, email, position, whatsapp]):
-                self.send_json(400, {"error": "Nama, NIP, Email, Jabatan, dan Nomor WhatsApp wajib diisi."})
-                return
-            if not clean_roles:
-                self.send_json(400, {"error": "Pilih minimal satu role petugas (Admin atau Operator)."})
-                return
-            roles_json = json.dumps(clean_roles)
             now_ms = int(time.time() * 1000)
             with DB_LOCK:
                 conn = get_db_connection()
                 try:
+                    dup_nip = conn.execute("SELECT id FROM officers WHERE nip = ?", (v["nip"],)).fetchone()
+                    if dup_nip:
+                        self.send_json(400, {"error": "NIP petugas sudah terdaftar."})
+                        return
+                    dup_user = conn.execute(
+                        "SELECT id FROM users WHERE LOWER(username) = LOWER(?)",
+                        (v["username"],),
+                    ).fetchone()
+                    if dup_user:
+                        self.send_json(400, {"error": "Username sudah digunakan oleh akun lain. Gunakan username berbeda."})
+                        return
                     cur = conn.cursor()
                     cur.execute(
-                        "INSERT INTO officers (full_name, nip, email, position, whatsapp, roles_json, photo_data, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)",
-                        (full_name, nip, email, position, whatsapp, roles_json, photo_data, now_ms),
+                        "INSERT INTO officers (full_name, nip, email, position, whatsapp, username, roles_json, photo_data, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                        (
+                            v["full_name"],
+                            v["nip"],
+                            v["email"],
+                            v["position"],
+                            v["whatsapp"],
+                            v["username"],
+                            v["roles_json"],
+                            v["photo_data"],
+                            now_ms,
+                        ),
                     )
                     conn.execute(
-                        "UPDATE users SET roles_json = ? WHERE nip = ? OR LOWER(email) = LOWER(?)",
-                        (roles_json, nip, email),
+                        "INSERT INTO users (username, password, full_name, nip, email, roles_json, active) VALUES (?, ?, ?, ?, ?, ?, 1)",
+                        (
+                            v["username"],
+                            v["password"],
+                            v["full_name"],
+                            v["nip"],
+                            v["email"],
+                            v["roles_json"],
+                        ),
                     )
                     commit_db(conn)
                     row = conn.execute("SELECT * FROM officers WHERE id = ?", (cur.lastrowid,)).fetchone()
                     self.send_json(201, {"ok": True, "officer": officer_to_dict(row)})
                 except DB_INTEGRITY_ERRORS:
                     conn.rollback()
-                    self.send_json(400, {"error": "NIP petugas sudah terdaftar."})
+                    self.send_json(400, {"error": "NIP atau username sudah terdaftar."})
                 finally:
                     conn.close()
             return
@@ -3295,48 +3388,97 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                     if not existing:
                         self.send_json(404, {"error": "Petugas tidak ditemukan."})
                         return
-                    full_name = str(data.get("full_name", existing["full_name"])).strip() or existing["full_name"]
-                    nip = str(data.get("nip", existing["nip"])).strip() or existing["nip"]
-                    email = str(data.get("email", existing["email"])).strip() or existing["email"]
-                    position = str(data.get("position", existing["position"])).strip() or existing["position"]
-                    whatsapp = str(data.get("whatsapp", existing["whatsapp"])).strip() or existing["whatsapp"]
-                    if "roles" in data:
-                        clean_roles = parse_roles_input(data.get("roles"))
-                        if not clean_roles:
-                            self.send_json(400, {"error": "Pilih minimal satu role petugas (Admin atau Operator)."})
-                            return
-                        roles_json = json.dumps(clean_roles)
-                    else:
-                        roles_json = existing["roles_json"] or json.dumps(["operator"])
 
-                    if "photo_data" in data:
-                        try:
-                            photo_data = sanitize_photo_data(data.get("photo_data"))
-                        except ValueError as exc:
-                            self.send_json(400, {"error": str(exc)})
+                    ex_user = str(existing["username"] or "").strip().lower()
+                    linked_user = None
+                    if ex_user:
+                        linked_user = conn.execute(
+                            "SELECT * FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1",
+                            (ex_user,),
+                        ).fetchone()
+                    if not linked_user and existing["nip"]:
+                        linked_user = conn.execute(
+                            "SELECT * FROM users WHERE nip = ? AND (LOWER(username) != 'admin' OR ? = 'admin') LIMIT 1",
+                            (existing["nip"], ex_user),
+                        ).fetchone()
+                    if not linked_user and existing["email"]:
+                        linked_user = conn.execute(
+                            "SELECT * FROM users WHERE LOWER(email) = LOWER(?) AND (LOWER(username) != 'admin' OR ? = 'admin') LIMIT 1",
+                            (existing["email"], ex_user),
+                        ).fetchone()
+
+                    try:
+                        v = validate_officer_payload(data, existing=existing, has_linked_user=bool(linked_user))
+                    except ValueError as exc:
+                        self.send_json(400, {"error": str(exc)})
+                        return
+
+                    dup_nip = conn.execute(
+                        "SELECT id FROM officers WHERE nip = ? AND id != ?",
+                        (v["nip"], off_id),
+                    ).fetchone()
+                    if dup_nip:
+                        self.send_json(400, {"error": "NIP petugas sudah digunakan petugas lain."})
+                        return
+
+                    if v["username"]:
+                        if linked_user:
+                            dup_user = conn.execute(
+                                "SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?",
+                                (v["username"], linked_user["id"]),
+                            ).fetchone()
+                        else:
+                            dup_user = conn.execute(
+                                "SELECT id FROM users WHERE LOWER(username) = LOWER(?)",
+                                (v["username"],),
+                            ).fetchone()
+                        if dup_user:
+                            self.send_json(400, {"error": "Username sudah digunakan oleh akun lain."})
                             return
-                    else:
-                        photo_data = existing["photo_data"] or ""
 
                     conn.execute(
                         """
                         UPDATE officers
-                        SET full_name = ?, nip = ?, email = ?, position = ?, whatsapp = ?, roles_json = ?, photo_data = ?
+                        SET full_name = ?, nip = ?, email = ?, position = ?, whatsapp = ?, username = ?, roles_json = ?, photo_data = ?
                         WHERE id = ?
                         """,
-                        (full_name, nip, email, position, whatsapp, roles_json, photo_data, off_id),
+                        (
+                            v["full_name"],
+                            v["nip"],
+                            v["email"],
+                            v["position"],
+                            v["whatsapp"],
+                            v["username"],
+                            v["roles_json"],
+                            v["photo_data"],
+                            off_id,
+                        ),
                     )
-                    conn.execute(
-                        "UPDATE users SET roles_json = ? WHERE nip = ? OR LOWER(email) = LOWER(?)",
-                        (roles_json, nip, email),
-                    )
+                    if linked_user:
+                        next_username = v["username"] or linked_user["username"]
+                        if v["password"]:
+                            conn.execute(
+                                "UPDATE users SET username = ?, password = ?, full_name = ?, nip = ?, email = ?, roles_json = ? WHERE id = ?",
+                                (next_username, v["password"], v["full_name"], v["nip"], v["email"], v["roles_json"], linked_user["id"]),
+                            )
+                        else:
+                            conn.execute(
+                                "UPDATE users SET username = ?, full_name = ?, nip = ?, email = ?, roles_json = ? WHERE id = ?",
+                                (next_username, v["full_name"], v["nip"], v["email"], v["roles_json"], linked_user["id"]),
+                            )
+                    elif v["username"] and v["password"]:
+                        conn.execute(
+                            "INSERT INTO users (username, password, full_name, nip, email, roles_json, active) VALUES (?, ?, ?, ?, ?, ?, 1)",
+                            (v["username"], v["password"], v["full_name"], v["nip"], v["email"], v["roles_json"]),
+                        )
+
                     sync_today_officers_to_state(conn)
                     commit_db(conn)
                     updated = conn.execute("SELECT * FROM officers WHERE id = ?", (off_id,)).fetchone()
                     self.send_json(200, {"ok": True, "officer": officer_to_dict(updated)})
                 except DB_INTEGRITY_ERRORS:
                     conn.rollback()
-                    self.send_json(400, {"error": "NIP petugas sudah digunakan petugas lain."})
+                    self.send_json(400, {"error": "NIP atau username sudah digunakan petugas lain."})
                 finally:
                     conn.close()
             return
@@ -3497,13 +3639,19 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
             with DB_LOCK:
                 conn = get_db_connection()
                 try:
-                    conn.execute("UPDATE duty_schedules SET officer1_id = NULL WHERE officer1_id = ?", (off_id,))
-                    conn.execute("UPDATE duty_schedules SET officer2_id = NULL WHERE officer2_id = ?", (off_id,))
-                    cur = conn.execute("DELETE FROM officers WHERE id = ?", (off_id,))
-                    commit_db(conn)
-                    if cur.rowcount == 0:
+                    existing = conn.execute("SELECT * FROM officers WHERE id = ?", (off_id,)).fetchone()
+                    if not existing:
                         self.send_json(404, {"error": "Petugas tidak ditemukan."})
                         return
+                    conn.execute("UPDATE duty_schedules SET officer1_id = NULL WHERE officer1_id = ?", (off_id,))
+                    conn.execute("UPDATE duty_schedules SET officer2_id = NULL WHERE officer2_id = ?", (off_id,))
+                    conn.execute("DELETE FROM officers WHERE id = ?", (off_id,))
+                    ex_user = str(existing["username"] or "").strip().lower()
+                    ex_nip = str(existing["nip"] or "").strip()
+                    if ex_user and ex_user != "admin":
+                        conn.execute("DELETE FROM users WHERE LOWER(username) = LOWER(?) AND LOWER(username) != 'admin'", (ex_user,))
+                    elif ex_nip:
+                        conn.execute("DELETE FROM users WHERE nip = ? AND LOWER(username) != 'admin'", (ex_nip,))
                     sync_today_officers_to_state(conn)
                     commit_db(conn)
                 finally:
