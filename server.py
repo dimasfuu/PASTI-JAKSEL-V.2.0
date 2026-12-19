@@ -35,6 +35,14 @@ try:
 except Exception:
     http_requests = None
 
+try:
+    from vercel.blob import BlobNotFoundError, sync as vercel_blob
+    VERCEL_BLOB_AVAILABLE = True
+except Exception:
+    BlobNotFoundError = Exception
+    vercel_blob = None
+    VERCEL_BLOB_AVAILABLE = False
+
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
 DATA_DIR = (
@@ -53,6 +61,99 @@ def now_wib():
 
 
 DB_READY = False
+BLOB_DB_PATHNAME = "db/pasti_jaksel.db"
+BLOB_LAST_ETAG = None
+_BLOB_PUSH_SUPPRESSED = 0
+
+
+def is_blob_persistence_enabled():
+    return VERCEL_BLOB_AVAILABLE and bool(os.environ.get("BLOB_READ_WRITE_TOKEN"))
+
+
+def push_db_to_blob():
+    """Atomically snapshot SQLite database and upload to Private Vercel Blob."""
+    global BLOB_LAST_ETAG
+    if _BLOB_PUSH_SUPPRESSED > 0 or not is_blob_persistence_enabled() or not os.path.exists(DB_PATH):
+        return False
+    with DB_LOCK:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        tmp_fd, tmp_path = tempfile.mkstemp(suffix=".db", dir=DATA_DIR)
+        os.close(tmp_fd)
+        try:
+            src_conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+            dst_conn = sqlite3.connect(tmp_path, check_same_thread=False)
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+                src_conn.close()
+            with open(tmp_path, "rb") as f:
+                raw_bytes = f.read()
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
+        uploaded = vercel_blob.put_blob(
+            BLOB_DB_PATHNAME,
+            raw_bytes,
+            access="private",
+            content_length=len(raw_bytes),
+            content_type="application/octet-stream",
+            add_random_suffix=False,
+            allow_overwrite=True,
+            cache_control_max_age=0,
+        )
+        new_etag = getattr(uploaded, "etag", None)
+        if new_etag:
+            BLOB_LAST_ETAG = new_etag
+        return True
+
+
+def pull_db_from_blob(force=False):
+    """Sync local SQLite copy from Private Vercel Blob using ETag check."""
+    global BLOB_LAST_ETAG, DB_READY, _BLOB_PUSH_SUPPRESSED
+    if not is_blob_persistence_enabled():
+        return False
+    with DB_LOCK:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        try:
+            meta = vercel_blob.head_blob(BLOB_DB_PATHNAME)
+        except BlobNotFoundError:
+            _BLOB_PUSH_SUPPRESSED += 1
+            try:
+                init_db()
+            finally:
+                _BLOB_PUSH_SUPPRESSED -= 1
+            push_db_to_blob()
+            return True
+
+        remote_etag = getattr(meta, "etag", None)
+        if not force and DB_READY and remote_etag and remote_etag == BLOB_LAST_ETAG and os.path.exists(DB_PATH):
+            return False
+
+        res = vercel_blob.get_blob(BLOB_DB_PATHNAME, access="private")
+        body = getattr(res, "body", b"")
+        if body and len(body) > 100:
+            tmp_path = DB_PATH + ".sync.tmp"
+            with open(tmp_path, "wb") as f:
+                f.write(body)
+            os.replace(tmp_path, DB_PATH)
+
+        _BLOB_PUSH_SUPPRESSED += 1
+        try:
+            init_db()
+        finally:
+            _BLOB_PUSH_SUPPRESSED -= 1
+        BLOB_LAST_ETAG = remote_etag
+        DB_READY = True
+        return True
+
+
+def commit_db(conn):
+    """Commit SQLite transaction and immediately persist to Private Vercel Blob when enabled."""
+    conn.commit()
+    if _BLOB_PUSH_SUPPRESSED == 0 and is_blob_persistence_enabled():
+        push_db_to_blob()
 
 AI_TTS_VOICES = [
     {"id": "id-ID-GadisNeural", "label": "Gadis (AI Wanita • Bahasa Indonesia)", "gender": "female"},
@@ -88,7 +189,7 @@ mimetypes.add_type("image/svg+xml", ".svg")
 mimetypes.add_type("video/mp4", ".mp4")
 mimetypes.add_type("video/webm", ".webm")
 
-DB_LOCK = threading.Lock()
+DB_LOCK = threading.RLock()
 SERVER_PORT = 8080
 
 DEFAULT_RUNNING_TEXT = (
@@ -692,7 +793,7 @@ def process_wa_chatbot_inbound(conn, from_phone, text, channel="webhook", duty_d
         """,
         (norm_phone or str(from_phone), off_id, off_name, duty_date, intent, reply_text, channel, now_ms + 1),
     )
-    conn.commit()
+    commit_db(conn)
 
     dispatched = False
     if (
@@ -816,7 +917,7 @@ def run_wa_chatbot_automation(conn, force=False, target_date=None, allow_simulat
             _send_and_log(off, fu_msg, "auto_followup", "Automasi Follow-up WA Bot")
 
     if changed:
-        conn.commit()
+        commit_db(conn)
     return results
 
 
@@ -1278,8 +1379,10 @@ def ensure_varied_seeded_ratings(cur):
 
 def init_db():
     """Initialize SQLite schema, migrate columns, and seed defaults."""
+    global _BLOB_PUSH_SUPPRESSED
     os.makedirs(DATA_DIR, exist_ok=True)
     with DB_LOCK:
+        _BLOB_PUSH_SUPPRESSED += 1
         conn = get_db_connection()
         try:
             cur = conn.cursor()
@@ -1542,16 +1645,20 @@ def init_db():
 
             seed_historical_dummy_data(cur)
             ensure_varied_seeded_ratings(cur)
-            conn.commit()
+            commit_db(conn)
             sync_today_officers_to_state(conn)
-            conn.commit()
+            commit_db(conn)
         finally:
             conn.close()
+            _BLOB_PUSH_SUPPRESSED -= 1
     global DB_READY
     DB_READY = True
 
 
 def ensure_db_ready():
+    if is_blob_persistence_enabled():
+        pull_db_from_blob()
+        return
     if not DB_READY or not os.path.exists(DB_PATH):
         init_db()
 
@@ -1575,7 +1682,7 @@ def check_and_reset_1700_loop():
                                 "UPDATE app_state SET value = ?, updated_at = ? WHERE key = 'queue_state'",
                                 (json.dumps(updated, ensure_ascii=False), int(time.time() * 1000)),
                             )
-                            conn.commit()
+                            commit_db(conn)
                             sys.stdout.write(f"[PASTI-JAKSEL] Antrian direset otomatis untuk siklus {updated['cycleKey']}\n")
                             sys.stdout.flush()
                     if tick % 4 == 0:
@@ -1734,6 +1841,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                     "lanUrl": public_origin if IS_VERCEL else f"http://{lan_ip}:{SERVER_PORT}",
                     "localUrl": public_origin if IS_VERCEL else f"http://localhost:{SERVER_PORT}",
                     "publicOrigin": public_origin,
+                    "storageBackend": "vercel-blob" if is_blob_persistence_enabled() else "sqlite-local",
                     "cycleKey": get_queue_cycle_key(),
                 },
             )
@@ -1796,7 +1904,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                             "UPDATE app_state SET value = ?, updated_at = ? WHERE key = 'queue_state'",
                             (json.dumps(updated, ensure_ascii=False), int(time.time() * 1000)),
                         )
-                        conn.commit()
+                        commit_db(conn)
                     self.send_json(200, {"state": updated})
                 finally:
                     conn.close()
@@ -2538,7 +2646,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                         """,
                         (ticket_code, service_name, full_name, whatsapp, address, purpose, gender, age_val, occupation, signature_data, now_ms),
                     )
-                    conn.commit()
+                    commit_db(conn)
                     row = conn.execute("SELECT * FROM guestbook WHERE id = ?", (cur.lastrowid,)).fetchone()
                     self.send_json(201, {"ok": True, "entry": row_to_dict(row)})
                 finally:
@@ -2577,7 +2685,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                         "UPDATE users SET roles_json = ? WHERE nip = ? OR LOWER(email) = LOWER(?)",
                         (roles_json, nip, email),
                     )
-                    conn.commit()
+                    commit_db(conn)
                     row = conn.execute("SELECT * FROM officers WHERE id = ?", (cur.lastrowid,)).fetchone()
                     self.send_json(201, {"ok": True, "officer": officer_to_dict(row)})
                 except sqlite3.IntegrityError:
@@ -2641,7 +2749,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                         (today_str, slot, orig_id, orig_name, rep_id, rep_off["full_name"], reason, replaced_by, now_ms),
                     )
                     sync_today_officers_to_state(conn)
-                    conn.commit()
+                    commit_db(conn)
                     today_updated = get_schedule_for_date(conn, today_str)
                     rep_record = row_to_dict(
                         conn.execute("SELECT * FROM duty_replacements WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -2724,7 +2832,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                         imported += 1
 
                     sync_today_officers_to_state(conn)
-                    conn.commit()
+                    commit_db(conn)
                     self.send_json(
                         200,
                         {"ok": True, "importedCount": imported, "skippedCount": skipped, "warnings": warnings[:15]},
@@ -2749,7 +2857,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                         "INSERT INTO rating_indicators (sort_order, title, description, active) VALUES (?, ?, ?, ?)",
                         (sort_order, title, description, active),
                     )
-                    conn.commit()
+                    commit_db(conn)
                     row = conn.execute("SELECT * FROM rating_indicators WHERE id = ?", (cur.lastrowid,)).fetchone()
                     self.send_json(201, {"ok": True, "indicator": row_to_dict(row)})
                 finally:
@@ -2794,7 +2902,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                         """,
                         (ticket_code, visitor_name, officer_name, json.dumps(clean_scores), avg_score, comment, now_ms),
                     )
-                    conn.commit()
+                    commit_db(conn)
                     row = conn.execute("SELECT * FROM service_ratings WHERE id = ?", (cur.lastrowid,)).fetchone()
                     self.send_json(201, {"ok": True, "rating": row_to_dict(row)})
                 finally:
@@ -2923,7 +3031,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                                 "wa_url": wa_url,
                             }
                         )
-                    conn.commit()
+                    commit_db(conn)
                     self.send_json(200, {"ok": any(r["ok"] for r in results), "results": results})
                 finally:
                     conn.close()
@@ -2980,7 +3088,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                         """,
                         (json.dumps(state_obj, ensure_ascii=False), now_ms),
                     )
-                    conn.commit()
+                    commit_db(conn)
                 finally:
                     conn.close()
             self.send_json(200, {"ok": True, "cycleKey": state_obj.get("cycleKey")})
@@ -3035,7 +3143,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                         (roles_json, nip, email),
                     )
                     sync_today_officers_to_state(conn)
-                    conn.commit()
+                    commit_db(conn)
                     updated = conn.execute("SELECT * FROM officers WHERE id = ?", (off_id,)).fetchone()
                     self.send_json(200, {"ok": True, "officer": officer_to_dict(updated)})
                 except sqlite3.IntegrityError:
@@ -3070,7 +3178,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                     )
                     if date_str == now_wib().strftime("%Y-%m-%d"):
                         sync_today_officers_to_state(conn)
-                    conn.commit()
+                    commit_db(conn)
                     sched = get_schedule_for_date(conn, date_str)
                     self.send_json(200, {"ok": True, "schedule": sched})
                 finally:
@@ -3099,7 +3207,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                         "UPDATE rating_indicators SET title = ?, description = ?, sort_order = ?, active = ? WHERE id = ?",
                         (title, description, sort_order, active, ind_id),
                     )
-                    conn.commit()
+                    commit_db(conn)
                     updated = conn.execute("SELECT * FROM rating_indicators WHERE id = ?", (ind_id,)).fetchone()
                     self.send_json(200, {"ok": True, "indicator": row_to_dict(updated)})
                 finally:
@@ -3162,7 +3270,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                         """,
                         (b_name, b_phone, provider, api_url, phone_number_id, api_token, auto_enabled, auto_time, followup_enabled, followup_time, chatbot_enabled, verify_token, msg_tpl, now_ms),
                     )
-                    conn.commit()
+                    commit_db(conn)
                     updated = get_wa_config(conn)
                     self.send_json(200, {"ok": True, "config": serialize_wa_config(updated)})
                 finally:
@@ -3182,7 +3290,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                 conn = get_db_connection()
                 try:
                     cur = conn.execute("DELETE FROM guestbook WHERE id = ?", (int(id_str),))
-                    conn.commit()
+                    commit_db(conn)
                     if cur.rowcount == 0:
                         self.send_json(404, {"error": "Data pengunjung tidak ditemukan."})
                         return
@@ -3203,12 +3311,12 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                     conn.execute("UPDATE duty_schedules SET officer1_id = NULL WHERE officer1_id = ?", (off_id,))
                     conn.execute("UPDATE duty_schedules SET officer2_id = NULL WHERE officer2_id = ?", (off_id,))
                     cur = conn.execute("DELETE FROM officers WHERE id = ?", (off_id,))
-                    conn.commit()
+                    commit_db(conn)
                     if cur.rowcount == 0:
                         self.send_json(404, {"error": "Petugas tidak ditemukan."})
                         return
                     sync_today_officers_to_state(conn)
-                    conn.commit()
+                    commit_db(conn)
                 finally:
                     conn.close()
             self.send_json(200, {"ok": True})
@@ -3223,7 +3331,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                 conn = get_db_connection()
                 try:
                     cur = conn.execute("DELETE FROM rating_indicators WHERE id = ?", (int(id_str),))
-                    conn.commit()
+                    commit_db(conn)
                     if cur.rowcount == 0:
                         self.send_json(404, {"error": "Indikator tidak ditemukan."})
                         return
