@@ -10,7 +10,7 @@ if ROOT_DIR not in sys.path:
 os.environ.setdefault("VERCEL", "1")
 import server as pasti_server
 
-pasti_server.init_db()
+pasti_server.ensure_db_ready()
 
 
 class handler(pasti_server.KioskRequestHandler):

@@ -97,7 +97,7 @@ Project ini sudah dilengkapi konfigurasi siap pakai untuk **Vercel Hobby (Gratis
    - Masuk ke **Admin -> Pengaturan Layar & Printer -> Link Dasar QR Code**, isi dengan URL Vercel Anda, lalu klik **Simpan Link QR**.
    - *(Opsional untuk Automasi WA Chatbot API)*: Set environment variable `CRON_SECRET` di Vercel Project Settings dan arahkan Webhook Meta Cloud API / Gateway ke `https://<nama-app>.vercel.app/api/wa-bot/webhook`.
 
-> **Catatan Penting Penyimpanan Gratis Vercel:** Pada paket Serverless Vercel, SQLite disimpan di `/tmp` yang bersifat sementara (*ephemeral* — akan direset kembali ke data awal saat cold start/redeploy). Untuk penggunaan demo, uji coba, dan presentasi online gratis, ini sudah langsung siap pakai. Untuk penyimpanan permanen jangka panjang, gunakan VPS Linux (`Dockerfile` / `systemd`) atau hubungkan database cloud persisten (seperti Supabase Postgres).
+> **Catatan Penyimpanan Vercel:** Pada Vercel, PASTI JAKSEL otomatis menggunakan **Neon PostgreSQL (`DATABASE_URL` / `POSTGRES_URL`)** secara permanen ketika terhubung di Vercel Storage. Jika belum terhubung, sistem otomatis fallback ke Private Vercel Blob (`BLOB_READ_WRITE_TOKEN`) atau SQLite lokal di komputer.
 
 ---
 

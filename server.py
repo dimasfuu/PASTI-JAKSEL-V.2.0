@@ -43,6 +43,19 @@ except Exception:
     vercel_blob = None
     VERCEL_BLOB_AVAILABLE = False
 
+try:
+    import psycopg
+    from psycopg.errors import IntegrityError as PgIntegrityError
+    from psycopg.rows import dict_row
+    PSYCOPG_AVAILABLE = True
+except Exception:
+    psycopg = None
+    PgIntegrityError = None
+    dict_row = None
+    PSYCOPG_AVAILABLE = False
+
+DB_INTEGRITY_ERRORS = (sqlite3.IntegrityError, PgIntegrityError) if PgIntegrityError is not None else (sqlite3.IntegrityError,)
+
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 IS_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
 DATA_DIR = (
@@ -66,7 +79,18 @@ BLOB_LAST_ETAG = None
 _BLOB_PUSH_SUPPRESSED = 0
 
 
+def get_postgres_url():
+    return (os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL") or "").strip()
+
+
+def is_postgres_enabled():
+    url = get_postgres_url()
+    return PSYCOPG_AVAILABLE and url.startswith(("postgres://", "postgresql://"))
+
+
 def is_blob_persistence_enabled():
+    if is_postgres_enabled():
+        return False
     return VERCEL_BLOB_AVAILABLE and bool(os.environ.get("BLOB_READ_WRITE_TOKEN"))
 
 
@@ -150,9 +174,9 @@ def pull_db_from_blob(force=False):
 
 
 def commit_db(conn):
-    """Commit SQLite transaction and immediately persist to Private Vercel Blob when enabled."""
+    """Commit database transaction and persist SQLite snapshot to Private Vercel Blob when Blob fallback is active."""
     conn.commit()
-    if _BLOB_PUSH_SUPPRESSED == 0 and is_blob_persistence_enabled():
+    if not is_postgres_enabled() and _BLOB_PUSH_SUPPRESSED == 0 and is_blob_persistence_enabled():
         push_db_to_blob()
 
 AI_TTS_VOICES = [
@@ -1105,7 +1129,144 @@ def get_queue_cycle_key(dt=None):
     return prev.strftime("%Y-%m-%d") + "_1700"
 
 
+PG_ID_TABLES = {
+    "guestbook",
+    "rating_indicators",
+    "service_ratings",
+    "queue_history",
+    "users",
+    "officers",
+    "duty_replacements",
+    "wa_reminder_logs",
+    "wa_chatbot_messages",
+}
+
+
+def translate_sql_for_pg(sql, has_params=True):
+    """Translate SQLite-style SQL queries into PostgreSQL-compatible SQL."""
+    s = str(sql or "").strip()
+    pragma_match = re.match(r"^PRAGMA\s+table_info\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*;?$", s, flags=re.IGNORECASE)
+    if pragma_match:
+        tbl = pragma_match.group(1).lower()
+        return (
+            "SELECT column_name AS name FROM information_schema.columns "
+            f"WHERE table_schema = 'public' AND table_name = '{tbl}'"
+        )
+
+    if re.match(r"(?is)^INSERT\s+OR\s+IGNORE\s+INTO\b", s):
+        s = re.sub(r"(?is)^INSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT INTO", s, count=1)
+        if not re.search(r"(?is)\bON\s+CONFLICT\b", s):
+            s = s.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
+
+    out = []
+    in_single = False
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "'":
+            out.append(ch)
+            if in_single and i + 1 < n and s[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            in_single = not in_single
+        elif ch == "%" and has_params:
+            out.append("%%")
+        elif ch == "?" and not in_single:
+            out.append("%s")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+class PgCompatCursor:
+    """Thin cursor wrapper aligning psycopg3 cursor behavior with sqlite3."""
+
+    def __init__(self, raw_cur):
+        self._cur = raw_cur
+        self.lastrowid = None
+        self.rowcount = -1
+
+    def execute(self, sql, params=None):
+        pg_sql = translate_sql_for_pg(sql, has_params=(params is not None))
+        insert_match = re.match(r"(?is)^\s*INSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_]*)\b", pg_sql)
+        wants_returning = (
+            insert_match is not None
+            and insert_match.group(1).lower() in PG_ID_TABLES
+            and not re.search(r"(?is)\bON\s+CONFLICT\b", pg_sql)
+            and not re.search(r"(?is)\bRETURNING\b", pg_sql)
+        )
+        if wants_returning:
+            pg_sql = pg_sql.rstrip().rstrip(";") + " RETURNING id"
+            if params is None:
+                self._cur.execute(pg_sql)
+            else:
+                self._cur.execute(pg_sql, params)
+            row = self._cur.fetchone()
+            self.lastrowid = row["id"] if row else None
+            self.rowcount = self._cur.rowcount
+        else:
+            if params is None:
+                self._cur.execute(pg_sql)
+            else:
+                self._cur.execute(pg_sql, params)
+            self.lastrowid = None
+            self.rowcount = self._cur.rowcount
+        return self
+
+    def executemany(self, sql, seq_of_params):
+        pg_sql = translate_sql_for_pg(sql, has_params=True)
+        self._cur.executemany(pg_sql, seq_of_params)
+        self.lastrowid = None
+        self.rowcount = self._cur.rowcount
+        return self
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+    def close(self):
+        return self._cur.close()
+
+
+class PgCompatConn:
+    """Thin connection wrapper aligning psycopg3 connection behavior with sqlite3."""
+
+    def __init__(self, raw_conn):
+        self._conn = raw_conn
+
+    def cursor(self):
+        return PgCompatCursor(self._conn.cursor())
+
+    def execute(self, sql, params=None):
+        cur = self.cursor()
+        cur.execute(sql, params)
+        return cur
+
+    def commit(self):
+        return self._conn.commit()
+
+    def rollback(self):
+        return self._conn.rollback()
+
+    def close(self):
+        return self._conn.close()
+
+
 def get_db_connection():
+    if is_postgres_enabled():
+        return PgCompatConn(
+            psycopg.connect(
+                get_postgres_url(),
+                row_factory=dict_row,
+                prepare_threshold=None,
+                connect_timeout=10,
+            )
+        )
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
@@ -1378,27 +1539,37 @@ def ensure_varied_seeded_ratings(cur):
 
 
 def init_db():
-    """Initialize SQLite schema, migrate columns, and seed defaults."""
+    """Initialize PostgreSQL or SQLite schema, migrate columns, create indexes, and seed defaults."""
     global _BLOB_PUSH_SUPPRESSED
-    os.makedirs(DATA_DIR, exist_ok=True)
+    pg = is_postgres_enabled()
+    id_pk = "BIGSERIAL PRIMARY KEY" if pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    ts_type = "BIGINT" if pg else "INTEGER"
+    fk_type = "BIGINT" if pg else "INTEGER"
+    float_type = "DOUBLE PRECISION" if pg else "REAL"
+
+    if not pg:
+        os.makedirs(DATA_DIR, exist_ok=True)
     with DB_LOCK:
         _BLOB_PUSH_SUPPRESSED += 1
         conn = get_db_connection()
         try:
             cur = conn.cursor()
+            if pg:
+                cur.execute("SELECT pg_advisory_xact_lock(72784525)")
+
             cur.execute(
-                """
+                f"""
                 CREATE TABLE IF NOT EXISTS app_state (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL,
-                    updated_at INTEGER NOT NULL
+                    updated_at {ts_type} NOT NULL
                 )
                 """
             )
             cur.execute(
-                """
+                f"""
                 CREATE TABLE IF NOT EXISTS guestbook (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id {id_pk},
                     ticket_code TEXT DEFAULT '',
                     service_name TEXT DEFAULT '',
                     full_name TEXT NOT NULL,
@@ -1409,16 +1580,16 @@ def init_db():
                     age INTEGER DEFAULT NULL,
                     occupation TEXT DEFAULT '',
                     signature_data TEXT NOT NULL,
-                    created_at INTEGER NOT NULL
+                    created_at {ts_type} NOT NULL
                 )
                 """
             )
             ensure_guestbook_columns(cur)
 
             cur.execute(
-                """
+                f"""
                 CREATE TABLE IF NOT EXISTS rating_indicators (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id {id_pk},
                     sort_order INTEGER NOT NULL DEFAULT 1,
                     title TEXT NOT NULL,
                     description TEXT DEFAULT '',
@@ -1427,23 +1598,23 @@ def init_db():
                 """
             )
             cur.execute(
-                """
+                f"""
                 CREATE TABLE IF NOT EXISTS service_ratings (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id {id_pk},
                     ticket_code TEXT DEFAULT '',
                     visitor_name TEXT DEFAULT '',
                     officer_name TEXT DEFAULT '',
                     scores_json TEXT NOT NULL,
-                    average_score REAL NOT NULL,
+                    average_score {float_type} NOT NULL,
                     comment TEXT DEFAULT '',
-                    created_at INTEGER NOT NULL
+                    created_at {ts_type} NOT NULL
                 )
                 """
             )
             cur.execute(
-                """
+                f"""
                 CREATE TABLE IF NOT EXISTS queue_history (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id {id_pk},
                     ticket_id TEXT UNIQUE,
                     ticket_code TEXT DEFAULT '',
                     service TEXT DEFAULT '',
@@ -1451,14 +1622,14 @@ def init_db():
                     duration_sec INTEGER DEFAULT 0,
                     status TEXT DEFAULT 'completed',
                     served_date TEXT NOT NULL,
-                    completed_at INTEGER NOT NULL
+                    completed_at {ts_type} NOT NULL
                 )
                 """
             )
             cur.execute(
-                """
+                f"""
                 CREATE TABLE IF NOT EXISTS users (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id {id_pk},
                     username TEXT UNIQUE NOT NULL,
                     password TEXT NOT NULL,
                     full_name TEXT NOT NULL,
@@ -1470,9 +1641,9 @@ def init_db():
                 """
             )
             cur.execute(
-                """
+                f"""
                 CREATE TABLE IF NOT EXISTS officers (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id {id_pk},
                     full_name TEXT NOT NULL,
                     nip TEXT UNIQUE NOT NULL,
                     email TEXT NOT NULL,
@@ -1481,39 +1652,39 @@ def init_db():
                     roles_json TEXT NOT NULL DEFAULT '["operator"]',
                     photo_data TEXT DEFAULT '',
                     active INTEGER DEFAULT 1,
-                    created_at INTEGER NOT NULL
+                    created_at {ts_type} NOT NULL
                 )
                 """
             )
             ensure_officer_columns(cur)
             cur.execute(
-                """
+                f"""
                 CREATE TABLE IF NOT EXISTS duty_schedules (
                     duty_date TEXT PRIMARY KEY,
-                    officer1_id INTEGER,
-                    officer2_id INTEGER,
-                    updated_at INTEGER NOT NULL
+                    officer1_id {fk_type},
+                    officer2_id {fk_type},
+                    updated_at {ts_type} NOT NULL
                 )
                 """
             )
             cur.execute(
-                """
+                f"""
                 CREATE TABLE IF NOT EXISTS duty_replacements (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id {id_pk},
                     duty_date TEXT NOT NULL,
                     slot INTEGER NOT NULL,
-                    original_officer_id INTEGER,
+                    original_officer_id {fk_type},
                     original_officer_name TEXT DEFAULT '',
-                    replacement_officer_id INTEGER NOT NULL,
+                    replacement_officer_id {fk_type} NOT NULL,
                     replacement_officer_name TEXT NOT NULL,
                     reason TEXT NOT NULL,
                     replaced_by TEXT DEFAULT '',
-                    created_at INTEGER NOT NULL
+                    created_at {ts_type} NOT NULL
                 )
                 """
             )
             cur.execute(
-                """
+                f"""
                 CREATE TABLE IF NOT EXISTS wa_reminder_config (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     business_name TEXT NOT NULL,
@@ -1529,46 +1700,46 @@ def init_db():
                     chatbot_enabled INTEGER NOT NULL DEFAULT 1,
                     webhook_verify_token TEXT NOT NULL DEFAULT 'pasti-jaksel-wa-bot-2026',
                     message_template TEXT NOT NULL,
-                    updated_at INTEGER NOT NULL
+                    updated_at {ts_type} NOT NULL
                 )
                 """
             )
             ensure_wa_config_columns(cur)
             cur.execute(
-                """
+                f"""
                 CREATE TABLE IF NOT EXISTS duty_confirmations (
                     duty_date TEXT NOT NULL,
-                    officer_id INTEGER NOT NULL,
+                    officer_id {fk_type} NOT NULL,
                     status TEXT NOT NULL DEFAULT 'Menunggu Konfirmasi',
                     note TEXT DEFAULT '',
                     source TEXT DEFAULT 'wa_chatbot',
-                    updated_at INTEGER NOT NULL,
+                    updated_at {ts_type} NOT NULL,
                     PRIMARY KEY (duty_date, officer_id)
                 )
                 """
             )
             cur.execute(
-                """
+                f"""
                 CREATE TABLE IF NOT EXISTS wa_chatbot_messages (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id {id_pk},
                     direction TEXT NOT NULL,
                     phone TEXT NOT NULL,
-                    officer_id INTEGER,
+                    officer_id {fk_type},
                     officer_name TEXT DEFAULT '',
                     duty_date TEXT DEFAULT '',
                     intent TEXT DEFAULT '',
                     message_text TEXT NOT NULL,
                     channel TEXT DEFAULT 'wa_chatbot',
-                    created_at INTEGER NOT NULL
+                    created_at {ts_type} NOT NULL
                 )
                 """
             )
             cur.execute(
-                """
+                f"""
                 CREATE TABLE IF NOT EXISTS wa_reminder_logs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id {id_pk},
                     duty_date TEXT NOT NULL,
-                    officer_id INTEGER,
+                    officer_id {fk_type},
                     officer_name TEXT NOT NULL,
                     officer_whatsapp TEXT NOT NULL,
                     sender_whatsapp TEXT NOT NULL,
@@ -1577,16 +1748,24 @@ def init_db():
                     detail TEXT DEFAULT '',
                     message_text TEXT NOT NULL,
                     sent_by TEXT DEFAULT 'Admin',
-                    created_at INTEGER NOT NULL
+                    created_at {ts_type} NOT NULL
                 )
                 """
             )
+
+            # Indexes for fast lookups on both PostgreSQL and SQLite
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_guestbook_created_at ON guestbook (created_at DESC)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_guestbook_ticket_code ON guestbook (ticket_code)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_service_ratings_created_at ON service_ratings (created_at DESC)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_queue_history_served_date ON queue_history (served_date)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_wa_reminder_logs_date_off ON wa_reminder_logs (duty_date, officer_id, created_at DESC)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_wa_chatbot_messages_date_off ON wa_chatbot_messages (duty_date, officer_id, intent)")
 
             now_ms_cfg = int(time.time() * 1000)
             if cur.execute("SELECT COUNT(*) AS cnt FROM wa_reminder_config WHERE id = 1").fetchone()["cnt"] == 0:
                 cur.execute(
                     """
-                    INSERT INTO wa_reminder_config
+                    INSERT OR IGNORE INTO wa_reminder_config
                     (id, business_name, business_phone, provider, api_url, phone_number_id, api_token, auto_send_enabled, auto_send_time, message_template, updated_at)
                     VALUES (1, ?, ?, 'wa_web', '', '', '', 0, '16:00', ?, ?)
                     """,
@@ -1601,7 +1780,7 @@ def init_db():
 
             if cur.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()["cnt"] == 0:
                 cur.executemany(
-                    "INSERT INTO users (username, password, full_name, nip, email, roles_json, active) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT OR IGNORE INTO users (username, password, full_name, nip, email, roles_json, active) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     DEFAULT_USERS,
                 )
 
@@ -1609,7 +1788,7 @@ def init_db():
             if cur.execute("SELECT COUNT(*) AS cnt FROM officers").fetchone()["cnt"] == 0:
                 for fn, nip, em, pos, wa, roles_json in DEFAULT_OFFICERS:
                     cur.execute(
-                        "INSERT INTO officers (full_name, nip, email, position, whatsapp, roles_json, active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+                        "INSERT OR IGNORE INTO officers (full_name, nip, email, position, whatsapp, roles_json, active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
                         (fn, nip, em, pos, wa, roles_json, now_ms),
                     )
 
@@ -1621,7 +1800,7 @@ def init_db():
                 o2 = off_rows[1]["id"] if len(off_rows) >= 2 else None
                 if o1 or o2:
                     cur.execute(
-                        "INSERT INTO duty_schedules (duty_date, officer1_id, officer2_id, updated_at) VALUES (?, ?, ?, ?)",
+                        "INSERT OR IGNORE INTO duty_schedules (duty_date, officer1_id, officer2_id, updated_at) VALUES (?, ?, ?, ?)",
                         (today_str, o1, o2, now_ms),
                     )
 
@@ -1639,7 +1818,7 @@ def init_db():
                     t1, t2 = None, None
                 if t1 or t2:
                     cur.execute(
-                        "INSERT INTO duty_schedules (duty_date, officer1_id, officer2_id, updated_at) VALUES (?, ?, ?, ?)",
+                        "INSERT OR IGNORE INTO duty_schedules (duty_date, officer1_id, officer2_id, updated_at) VALUES (?, ?, ?, ?)",
                         (tomorrow_str, t1, t2, now_ms),
                     )
 
@@ -1656,6 +1835,10 @@ def init_db():
 
 
 def ensure_db_ready():
+    if is_postgres_enabled():
+        if not DB_READY:
+            init_db()
+        return
     if is_blob_persistence_enabled():
         pull_db_from_blob()
         return
@@ -1841,7 +2024,11 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                     "lanUrl": public_origin if IS_VERCEL else f"http://{lan_ip}:{SERVER_PORT}",
                     "localUrl": public_origin if IS_VERCEL else f"http://localhost:{SERVER_PORT}",
                     "publicOrigin": public_origin,
-                    "storageBackend": "vercel-blob" if is_blob_persistence_enabled() else "sqlite-local",
+                    "storageBackend": (
+                        "neon-postgres"
+                        if is_postgres_enabled()
+                        else ("vercel-blob" if is_blob_persistence_enabled() else "sqlite-local")
+                    ),
                     "cycleKey": get_queue_cycle_key(),
                 },
             )
@@ -2034,12 +2221,12 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                 conn = get_db_connection()
                 try:
                     if q:
-                        like = f"%{q}%"
+                        like = f"%{q.lower()}%"
                         rows = conn.execute(
                             """
                             SELECT * FROM guestbook
-                            WHERE full_name LIKE ? OR whatsapp LIKE ? OR address LIKE ? OR purpose LIKE ?
-                               OR ticket_code LIKE ? OR occupation LIKE ? OR gender LIKE ?
+                            WHERE LOWER(full_name) LIKE ? OR LOWER(whatsapp) LIKE ? OR LOWER(address) LIKE ? OR LOWER(purpose) LIKE ?
+                               OR LOWER(ticket_code) LIKE ? OR LOWER(occupation) LIKE ? OR LOWER(gender) LIKE ?
                             ORDER BY created_at DESC, id DESC
                             """,
                             (like, like, like, like, like, like, like),
@@ -2688,7 +2875,8 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                     commit_db(conn)
                     row = conn.execute("SELECT * FROM officers WHERE id = ?", (cur.lastrowid,)).fetchone()
                     self.send_json(201, {"ok": True, "officer": officer_to_dict(row)})
-                except sqlite3.IntegrityError:
+                except DB_INTEGRITY_ERRORS:
+                    conn.rollback()
                     self.send_json(400, {"error": "NIP petugas sudah terdaftar."})
                 finally:
                     conn.close()
@@ -3146,7 +3334,8 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                     commit_db(conn)
                     updated = conn.execute("SELECT * FROM officers WHERE id = ?", (off_id,)).fetchone()
                     self.send_json(200, {"ok": True, "officer": officer_to_dict(updated)})
-                except sqlite3.IntegrityError:
+                except DB_INTEGRITY_ERRORS:
+                    conn.rollback()
                     self.send_json(400, {"error": "NIP petugas sudah digunakan petugas lain."})
                 finally:
                     conn.close()
@@ -3357,7 +3546,7 @@ def main():
     print(f" Operator : http://localhost:{SERVER_PORT}/operator.html")
     print(f" Admin    : http://localhost:{SERVER_PORT}/admin.html")
     print(f" Visitor  : http://{lan_ip}:{SERVER_PORT}/visitor.html")
-    print(f" SQLite   : {DB_PATH}")
+    print(f" Database : {'Neon PostgreSQL' if is_postgres_enabled() else DB_PATH}")
     print(" Reset Antrian Otomatis: Setiap hari pukul 17:00 WIB")
     print("============================================================")
     sys.stdout.flush()
