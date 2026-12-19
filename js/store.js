@@ -622,6 +622,28 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ filename: filename, contentBase64: contentBase64 })
       });
+    },
+    getWaReminders: function (dateStr) {
+      var qs = dateStr ? "?date=" + encodeURIComponent(dateStr) : "";
+      return apiFetch("/api/wa-reminders" + qs);
+    },
+    saveWaReminderConfig: function (payload) {
+      return apiFetch("/api/wa-reminders/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+    },
+    sendWaReminder: function (payload) {
+      return apiFetch("/api/wa-reminders/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+    },
+    getMonthlyBestOfficers: function (monthStr) {
+      var qs = monthStr ? "?month=" + encodeURIComponent(monthStr) : "";
+      return apiFetch("/api/ratings/monthly-recap" + qs);
     }
   };
 

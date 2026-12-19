@@ -701,7 +701,312 @@ body.admin-page {
   flex-shrink: 0;
 }
 
+/* ==================== WA Bisnis Reminder Tab ==================== */
+.wa-sender-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  background: #dcfce7;
+  color: #166534;
+  border: 1.5px solid #86efac;
+}
+
+.wa-officers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.wa-officer-card {
+  background: #f8fcff;
+  border: 1.5px solid var(--blue-border);
+  border-radius: 16px;
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wa-officer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.wa-officer-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.wa-officer-name {
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.wa-officer-meta {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.wa-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.wa-status-pill.sent {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+}
+
+.wa-status-pill.pending {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+}
+
+.wa-msg-preview {
+  margin: 0;
+  padding: 11px 13px;
+  background: #ffffff;
+  border: 1px solid var(--blue-border);
+  border-radius: 12px;
+  font-family: inherit;
+  font-size: 0.8rem;
+  line-height: 1.48;
+  color: var(--text-main);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 190px;
+  overflow-y: auto;
+}
+
+.wa-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ==================== Monthly Best Officers Recap Tab ==================== */
+.best-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.best-winner-name {
+  font-size: 1.08rem !important;
+  line-height: 1.25;
+}
+
+.best-podium-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  align-items: end;
+}
+
+.podium-card {
+  position: relative;
+  background: #ffffff;
+  border: 2px solid var(--blue-border);
+  border-radius: 18px;
+  padding: 18px 16px;
+  text-align: center;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.podium-card.rank-1 {
+  background: linear-gradient(180deg, #fffbeb 0%, #f0fdf4 100%);
+  border-color: #f59e0b;
+  padding: 24px 18px;
+  box-shadow: 0 12px 26px rgba(245, 158, 11, 0.16);
+}
+
+.podium-card.rank-2 {
+  background: linear-gradient(180deg, #f8fafc 0%, #f0f9ff 100%);
+  border-color: #94a3b8;
+}
+
+.podium-card.rank-3 {
+  background: linear-gradient(180deg, #fff7ed 0%, #f8fcff 100%);
+  border-color: #fb923c;
+}
+
+.podium-medal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.podium-card.rank-1 .podium-medal {
+  background: #f59e0b;
+  color: #ffffff;
+}
+
+.podium-card.rank-2 .podium-medal {
+  background: #64748b;
+  color: #ffffff;
+}
+
+.podium-card.rank-3 .podium-medal {
+  background: #ea580c;
+  color: #ffffff;
+}
+
+.podium-avatar-img {
+  width: 68px;
+  height: 68px;
+  border-radius: 999px;
+  object-fit: cover;
+  border: 3px solid #ffffff;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+}
+
+.podium-avatar-initials {
+  width: 68px;
+  height: 68px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #e0f2fe 0%, #dcfce7 100%);
+  border: 3px solid #ffffff;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.25rem;
+  font-weight: 900;
+  color: var(--blue-dark);
+}
+
+.podium-name {
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: var(--text-main);
+  line-height: 1.25;
+}
+
+.podium-pos {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.podium-score {
+  font-size: 1.55rem;
+  font-weight: 900;
+  color: var(--green-dark);
+  font-variant-numeric: tabular-nums;
+}
+
+.podium-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--blue-dark);
+}
+
+.podium-stats-row span {
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid var(--blue-border);
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+
+.rank-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 900;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.rank-badge.r1 {
+  background: #fef3c7;
+  color: #b45309;
+  border: 1.5px solid #f59e0b;
+}
+
+.rank-badge.r2 {
+  background: #e2e8f0;
+  color: #334155;
+  border: 1.5px solid #94a3b8;
+}
+
+.rank-badge.r3 {
+  background: #ffedd5;
+  color: #c2410c;
+  border: 1.5px solid #fb923c;
+}
+
+.predicate-pill {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.predicate-pill.excellent {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.predicate-pill.good {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.predicate-pill.fair {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.predicate-pill.none {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
 @media (max-width: 1080px) {
+  .best-kpi-grid,
+  .best-podium-grid {
+    grid-template-columns: 1fr;
+  }
   .stats-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

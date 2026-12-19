@@ -17,7 +17,7 @@ import sqlite3
 import sys
 import threading
 import time
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -45,6 +45,26 @@ AI_TTS_VOICES = [
 ]
 ALLOWED_TTS_VOICE_IDS = {v["id"] for v in AI_TTS_VOICES}
 DEFAULT_TTS_VOICE = "id-ID-GadisNeural"
+
+DAYS_ID = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
+MONTHS_ID = [
+    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember",
+]
+
+DEFAULT_WA_BUSINESS_NAME = "WhatsApp Bisnis PST BPS Jakarta Selatan"
+DEFAULT_WA_BUSINESS_PHONE = "08119203174"
+DEFAULT_WA_REMINDER_TEMPLATE = (
+    "Yth. Bapak/Ibu {nama_petugas},\n\n"
+    "Pengingat Jadwal Piket PASTI JAKSEL (Pelayanan Statistik Terpadu BPS Kota Administrasi Jakarta Selatan):\n"
+    "- Hari/Tanggal : {hari_piket}, {tanggal_piket}\n"
+    "- Rekan Piket  : {rekan_piket}\n"
+    "- Jam Layanan  : {jam_layanan}\n\n"
+    "Mohon berkenan hadir tepat waktu di Loket 1 PST BPS Jakarta Selatan. "
+    "Apabila berhalangan, harap segera koordinasi dengan Admin jadwal piket.\n\n"
+    "Terima kasih.\n"
+    "— {nama_bisnis} ({wa_bisnis})"
+)
 
 mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("application/javascript", ".js")
@@ -165,6 +185,422 @@ def synthesize_ai_tts_mp3(text, voice=DEFAULT_TTS_VOICE, rate="-4%"):
             pass
 
     raise RuntimeError("Layanan suara AI sedang tidak dapat dijangkau.")
+
+
+def normalize_wa_number(raw):
+    digits = re.sub(r"\D", "", str(raw or ""))
+    if not digits:
+        return ""
+    if digits.startswith("0"):
+        return "62" + digits[1:]
+    if digits.startswith("8"):
+        return "62" + digits
+    return digits
+
+
+def format_date_id(date_str):
+    try:
+        dt = datetime.strptime(str(date_str)[:10], "%Y-%m-%d")
+    except ValueError:
+        dt = datetime.now() + timedelta(days=1)
+    day_name = DAYS_ID[dt.weekday()]
+    date_label = f"{dt.day} {MONTHS_ID[dt.month - 1]} {dt.year}"
+    if dt.weekday() == 4:
+        hours = "08.00 - 16.00 WIB (Istirahat 12.00 - 13.00 WIB)"
+    else:
+        hours = "08.00 - 15.30 WIB (Istirahat 12.00 - 13.00 WIB)"
+    return day_name, date_label, hours
+
+
+def get_wa_config(conn):
+    row = conn.execute("SELECT * FROM wa_reminder_config WHERE id = 1").fetchone()
+    if row:
+        return row_to_dict(row)
+    return {
+        "id": 1,
+        "business_name": DEFAULT_WA_BUSINESS_NAME,
+        "business_phone": DEFAULT_WA_BUSINESS_PHONE,
+        "provider": "wa_web",
+        "api_url": "",
+        "phone_number_id": "",
+        "api_token": "",
+        "auto_send_enabled": 0,
+        "auto_send_time": "16:00",
+        "message_template": DEFAULT_WA_REMINDER_TEMPLATE,
+        "updated_at": int(time.time() * 1000),
+    }
+
+
+def serialize_wa_config(cfg):
+    tok = str(cfg.get("api_token") or "")
+    return {
+        "business_name": cfg.get("business_name") or DEFAULT_WA_BUSINESS_NAME,
+        "business_phone": cfg.get("business_phone") or DEFAULT_WA_BUSINESS_PHONE,
+        "business_phone_normalized": normalize_wa_number(cfg.get("business_phone") or DEFAULT_WA_BUSINESS_PHONE),
+        "provider": cfg.get("provider") or "wa_web",
+        "api_url": cfg.get("api_url") or "",
+        "phone_number_id": cfg.get("phone_number_id") or "",
+        "has_api_token": bool(tok),
+        "api_token_masked": ("••••" + tok[-4:]) if len(tok) >= 4 else ("••••" if tok else ""),
+        "auto_send_enabled": int(cfg.get("auto_send_enabled") or 0),
+        "auto_send_time": cfg.get("auto_send_time") or "16:00",
+        "message_template": cfg.get("message_template") or DEFAULT_WA_REMINDER_TEMPLATE,
+        "updated_at": cfg.get("updated_at") or 0,
+    }
+
+
+def render_wa_message(template, officer_name, duty_date, partner_name, cfg):
+    day_name, date_label, hours = format_date_id(duty_date)
+    tpl = str(template or DEFAULT_WA_REMINDER_TEMPLATE)
+    return (
+        tpl.replace("{nama_petugas}", str(officer_name or "-"))
+        .replace("{hari_piket}", day_name)
+        .replace("{tanggal_piket}", date_label)
+        .replace("{rekan_piket}", str(partner_name or "Belum ditetapkan"))
+        .replace("{jam_layanan}", hours)
+        .replace("{wa_bisnis}", str(cfg.get("business_phone") or DEFAULT_WA_BUSINESS_PHONE))
+        .replace("{nama_bisnis}", str(cfg.get("business_name") or DEFAULT_WA_BUSINESS_NAME))
+    )
+
+
+def build_wa_me_url(phone_digits, text):
+    clean = normalize_wa_number(phone_digits)
+    if not clean:
+        return ""
+    return f"https://wa.me/{clean}?text={quote(str(text or ''), safe='')}"
+
+
+def dispatch_wa_api_message(cfg, to_phone, text):
+    """Send message via Meta WhatsApp Business Cloud API or custom WA Business gateway."""
+    provider = str(cfg.get("provider") or "wa_web").strip()
+    token = str(cfg.get("api_token") or "").strip()
+    phone_id = str(cfg.get("phone_number_id") or "").strip()
+    api_url = str(cfg.get("api_url") or "").strip()
+    target = normalize_wa_number(to_phone)
+    if not target:
+        return False, "Nomor WhatsApp petugas tujuan tidak valid."
+    if http_requests is None:
+        return False, "Modul HTTP 'requests' belum tersedia di server."
+    if provider == "meta_cloud_api":
+        if not phone_id or not token:
+            return False, "Phone Number ID dan Access Token Meta WhatsApp Cloud API belum diisi."
+        url = f"https://graph.facebook.com/v21.0/{phone_id}/messages"
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": target,
+            "type": "text",
+            "text": {"body": text},
+        }
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+        try:
+            resp = http_requests.post(url, json=payload, headers=headers, timeout=12)
+            if 200 <= resp.status_code < 300:
+                return True, f"Terkirim via Meta Cloud API (HTTP {resp.status_code})."
+            return False, f"Gagal Meta API (HTTP {resp.status_code}): {resp.text[:160]}"
+        except Exception as exc:
+            return False, f"Gagal menghubungi Meta Cloud API: {exc}"
+    if provider == "custom_gateway":
+        if not api_url or not token:
+            return False, "URL Endpoint Gateway dan API Token belum diisi."
+        payload = {
+            "target": target,
+            "phone": target,
+            "sender": normalize_wa_number(cfg.get("business_phone") or ""),
+            "message": text,
+        }
+        headers = {
+            "Authorization": token,
+            "Content-Type": "application/json",
+        }
+        try:
+            resp = http_requests.post(api_url, json=payload, headers=headers, timeout=12)
+            if 200 <= resp.status_code < 300:
+                return True, f"Terkirim via Gateway WA Bisnis (HTTP {resp.status_code})."
+            return False, f"Gagal Gateway (HTTP {resp.status_code}): {resp.text[:160]}"
+        except Exception as exc:
+            return False, f"Gagal menghubungi Gateway WA Bisnis: {exc}"
+    return False, "Provider masih diset ke WhatsApp Web/Desktop. Ubah ke API untuk kirim otomatis server."
+
+
+def get_officers_for_reminder_date(conn, date_str, cfg):
+    row = conn.execute(
+        """
+        SELECT ds.duty_date, ds.officer1_id, ds.officer2_id,
+               o1.id AS o1_id, o1.full_name AS o1_name, o1.nip AS o1_nip, o1.position AS o1_position,
+               o1.whatsapp AS o1_wa, o1.photo_data AS o1_photo,
+               o2.id AS o2_id, o2.full_name AS o2_name, o2.nip AS o2_nip, o2.position AS o2_position,
+               o2.whatsapp AS o2_wa, o2.photo_data AS o2_photo
+        FROM duty_schedules ds
+        LEFT JOIN officers o1 ON ds.officer1_id = o1.id
+        LEFT JOIN officers o2 ON ds.officer2_id = o2.id
+        WHERE ds.duty_date = ?
+        """,
+        (date_str,),
+    ).fetchone()
+    if not row:
+        return []
+
+    slots = []
+    if row["o1_id"] and row["o1_name"]:
+        slots.append((1, row["o1_id"], row["o1_name"], row["o1_nip"] or "", row["o1_position"] or "", row["o1_wa"] or "", row["o1_photo"] or "", row["o2_name"] or "Belum ditetapkan"))
+    if row["o2_id"] and row["o2_name"]:
+        slots.append((2, row["o2_id"], row["o2_name"], row["o2_nip"] or "", row["o2_position"] or "", row["o2_wa"] or "", row["o2_photo"] or "", row["o1_name"] or "Belum ditetapkan"))
+
+    items = []
+    for slot_no, oid, name, nip, pos, wa, photo, partner in slots:
+        last_log = conn.execute(
+            """
+            SELECT status, channel, created_at
+            FROM wa_reminder_logs
+            WHERE duty_date = ? AND officer_id = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            """,
+            (date_str, oid),
+        ).fetchone()
+        msg = render_wa_message(cfg.get("message_template"), name, date_str, partner, cfg)
+        wa_norm = normalize_wa_number(wa)
+        items.append(
+            {
+                "slot": slot_no,
+                "officer_id": oid,
+                "full_name": name,
+                "nip": nip,
+                "position": pos,
+                "whatsapp": wa,
+                "whatsapp_normalized": wa_norm,
+                "photo_data": photo,
+                "partner_name": partner,
+                "message_preview": msg,
+                "wa_url": build_wa_me_url(wa_norm, msg),
+                "reminded": bool(last_log and last_log["status"] in ("Terkirim", "Dibuka di WA Bisnis")),
+                "last_status": last_log["status"] if last_log else "Belum Diingatkan",
+                "last_channel": last_log["channel"] if last_log else "",
+                "last_sent_at": last_log["created_at"] if last_log else 0,
+            }
+        )
+    return items
+
+
+def run_auto_wa_reminder_check(conn):
+    cfg = get_wa_config(conn)
+    if int(cfg.get("auto_send_enabled") or 0) != 1:
+        return
+    if cfg.get("provider") not in ("meta_cloud_api", "custom_gateway"):
+        return
+    if not str(cfg.get("api_token") or "").strip():
+        return
+    send_time = str(cfg.get("auto_send_time") or "16:00").strip()
+    now = datetime.now()
+    if now.strftime("%H:%M") < send_time:
+        return
+    tomorrow_str = (now + timedelta(days=1)).strftime("%Y-%m-%d")
+    officers = get_officers_for_reminder_date(conn, tomorrow_str, cfg)
+    now_ms = int(time.time() * 1000)
+    changed = False
+    for off in officers:
+        already = conn.execute(
+            "SELECT 1 FROM wa_reminder_logs WHERE duty_date = ? AND officer_id = ? AND status = 'Terkirim' LIMIT 1",
+            (tomorrow_str, off["officer_id"]),
+        ).fetchone()
+        if already:
+            continue
+        ok, detail = dispatch_wa_api_message(cfg, off["whatsapp"], off["message_preview"])
+        conn.execute(
+            """
+            INSERT INTO wa_reminder_logs
+            (duty_date, officer_id, officer_name, officer_whatsapp, sender_whatsapp, channel, status, detail, message_text, sent_by, created_at)
+            VALUES (?, ?, ?, ?, ?, 'Otomatis Harian', ?, ?, ?, 'Sistem Otomatis', ?)
+            """,
+            (
+                tomorrow_str,
+                off["officer_id"],
+                off["full_name"],
+                off["whatsapp"],
+                cfg.get("business_phone") or DEFAULT_WA_BUSINESS_PHONE,
+                "Terkirim" if ok else "Gagal",
+                detail,
+                off["message_preview"],
+                now_ms,
+            ),
+        )
+        changed = True
+    if changed:
+        conn.commit()
+
+
+def compute_monthly_best_officers(conn, month_str):
+    try:
+        year_num, month_num = [int(x) for x in str(month_str or "").split("-")[:2]]
+        if not (1 <= month_num <= 12):
+            raise ValueError()
+    except Exception:
+        now = datetime.now()
+        year_num, month_num = now.year, now.month
+    clean_month = f"{year_num:04d}-{month_num:02d}"
+    month_label = f"{MONTHS_ID[month_num - 1]} {year_num}"
+    days_in_month = calendar.monthrange(year_num, month_num)[1]
+    start_ms = int(datetime(year_num, month_num, 1, 0, 0, 0).timestamp() * 1000)
+    end_ms = int(datetime(year_num, month_num, days_in_month, 23, 59, 59, 999000).timestamp() * 1000)
+
+    officer_rows = conn.execute(
+        "SELECT id, full_name, nip, position, whatsapp, photo_data FROM officers WHERE active = 1 ORDER BY id ASC"
+    ).fetchall()
+    by_id = {}
+    name_to_key = {}
+    stats = {}
+
+    for r in officer_rows:
+        oid = r["id"]
+        key = f"id:{oid}"
+        by_id[oid] = key
+        name_to_key[r["full_name"].strip().lower()] = key
+        stats[key] = {
+            "officer_id": oid,
+            "full_name": r["full_name"],
+            "nip": r["nip"] or "-",
+            "position": r["position"] or "Petugas PST",
+            "whatsapp": r["whatsapp"] or "",
+            "photo_data": r["photo_data"] or "",
+            "duty_days": 0,
+            "rating_count": 0,
+            "score_sum": 0.0,
+            "five_star_count": 0,
+        }
+
+    sched_rows = conn.execute(
+        "SELECT officer1_id, officer2_id FROM duty_schedules WHERE duty_date LIKE ?",
+        (clean_month + "%",),
+    ).fetchall()
+    for sr in sched_rows:
+        for oid in (sr["officer1_id"], sr["officer2_id"]):
+            if oid and oid in by_id:
+                stats[by_id[oid]]["duty_days"] += 1
+
+    rating_rows = conn.execute(
+        "SELECT officer_name, average_score FROM service_ratings WHERE created_at >= ? AND created_at <= ?",
+        (start_ms, end_ms),
+    ).fetchall()
+
+    total_ratings = len(rating_rows)
+    global_sum = 0.0
+    for rr in rating_rows:
+        avg_val = float(rr["average_score"] or 0.0)
+        global_sum += avg_val
+        raw_officers = str(rr["officer_name"] or "").strip()
+        if not raw_officers:
+            continue
+        names = [part.strip() for part in raw_officers.split("&") if part.strip()]
+        seen_keys = set()
+        for nm in names:
+            low = nm.lower()
+            if low in name_to_key:
+                key = name_to_key[low]
+            else:
+                key = f"name:{low}"
+                name_to_key[low] = key
+                stats[key] = {
+                    "officer_id": None,
+                    "full_name": nm,
+                    "nip": "-",
+                    "position": "Petugas PST",
+                    "whatsapp": "",
+                    "photo_data": "",
+                    "duty_days": 0,
+                    "rating_count": 0,
+                    "score_sum": 0.0,
+                    "five_star_count": 0,
+                }
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            stats[key]["rating_count"] += 1
+            stats[key]["score_sum"] += avg_val
+            if avg_val >= 4.99:
+                stats[key]["five_star_count"] += 1
+
+    global_avg = round(global_sum / total_ratings, 2) if total_ratings > 0 else 0.0
+    prior_m = 2.0
+
+    rankings = []
+    for item in stats.values():
+        rc = item["rating_count"]
+        avg_score = round(item["score_sum"] / rc, 2) if rc > 0 else 0.0
+        sat_pct = round((avg_score / 5.0) * 100.0, 1) if rc > 0 else 0.0
+        weighted = round((avg_score * rc + global_avg * prior_m) / (rc + prior_m), 2) if rc > 0 else 0.0
+        if rc == 0:
+            predicate = "Belum Dinilai"
+        elif avg_score >= 4.5:
+            predicate = "Sangat Baik"
+        elif avg_score >= 4.0:
+            predicate = "Baik"
+        elif avg_score >= 3.0:
+            predicate = "Cukup"
+        else:
+            predicate = "Perlu Pembinaan"
+
+        rankings.append(
+            {
+                "officer_id": item["officer_id"],
+                "full_name": item["full_name"],
+                "nip": item["nip"],
+                "position": item["position"],
+                "photo_data": item["photo_data"],
+                "duty_days": item["duty_days"],
+                "rating_count": rc,
+                "five_star_count": item["five_star_count"],
+                "avg_score": avg_score,
+                "satisfaction_pct": sat_pct,
+                "weighted_score": weighted,
+                "predicate": predicate,
+            }
+        )
+
+    rankings.sort(
+        key=lambda x: (
+            1 if x["rating_count"] > 0 else 0,
+            x["weighted_score"],
+            x["avg_score"],
+            x["rating_count"],
+            x["duty_days"],
+        ),
+        reverse=True,
+    )
+    rank_no = 1
+    rated_officers = 0
+    for r_item in rankings:
+        if r_item["rating_count"] > 0:
+            r_item["rank"] = rank_no
+            rank_no += 1
+            rated_officers += 1
+        else:
+            r_item["rank"] = None
+
+    best_officer = rankings[0] if rankings and rankings[0]["rating_count"] > 0 else None
+    return {
+        "month": clean_month,
+        "monthLabel": month_label,
+        "summary": {
+            "totalRatings": total_ratings,
+            "avgScore": global_avg,
+            "ratedOfficers": rated_officers,
+            "totalOfficers": len(rankings),
+            "bestOfficer": {
+                "full_name": best_officer["full_name"],
+                "position": best_officer["position"],
+                "avg_score": best_officer["avg_score"],
+                "weighted_score": best_officer["weighted_score"],
+                "rating_count": best_officer["rating_count"],
+                "photo_data": best_officer["photo_data"],
+            }
+            if best_officer
+            else None,
+        },
+        "rankings": rankings,
+    }
 
 
 def get_queue_cycle_key(dt=None):
@@ -360,14 +796,31 @@ def seed_historical_dummy_data(cur):
     ]
 
     ind_ids = [row["id"] for row in cur.execute("SELECT id FROM rating_indicators ORDER BY id ASC").fetchall()]
+    officer_pairs = [
+        ("Siti Rahmawati, S.ST. & Budi Santoso, S.ST.", (1, 2)),
+        ("Rina Kusuma, M.Stat. & Ahmad Fauzi, S.ST.", (3, 4)),
+        ("Dewi Anggraini, S.Si. & Siti Rahmawati, S.ST.", (5, 1)),
+        ("Budi Santoso, S.ST. & Dewi Anggraini, S.Si.", (2, 5)),
+        ("Rina Kusuma, M.Stat. & Siti Rahmawati, S.ST.", (3, 1)),
+        ("Ahmad Fauzi, S.ST. & Budi Santoso, S.ST.", (4, 2)),
+    ]
     now = datetime.now()
+    now_ms = int(time.time() * 1000)
     for idx, item in enumerate(samples):
         days_ago, code, svc, svc_name, dur, name, gender, age, occ, wa, addr, base_star, comment = item
         dt = (now - timedelta(days=days_ago)).replace(hour=9 + (idx % 5), minute=15 + (idx * 3) % 40, second=0, microsecond=0)
         ts_ms = int(dt.timestamp() * 1000)
         date_str = dt.strftime("%Y-%m-%d")
         ticket_id = f"HIST-{date_str}-{code}-{idx}"
+        pair_label, (oid1, oid2) = officer_pairs[days_ago % len(officer_pairs)]
 
+        cur.execute(
+            """
+            INSERT OR IGNORE INTO duty_schedules (duty_date, officer1_id, officer2_id, updated_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (date_str, oid1, oid2, now_ms),
+        )
         cur.execute(
             """
             INSERT OR IGNORE INTO queue_history
@@ -395,7 +848,39 @@ def seed_historical_dummy_data(cur):
             (ticket_code, visitor_name, officer_name, scores_json, average_score, comment, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (code, name, "Siti Rahmawati, S.ST. & Budi Santoso, S.ST.", json.dumps(scores), avg_val, comment, ts_ms + 120000),
+            (code, name, pair_label, json.dumps(scores), avg_val, comment, ts_ms + 120000),
+        )
+
+
+def ensure_varied_seeded_ratings(cur):
+    """Idempotently diversify existing demo ratings so monthly best-officer leaderboard shows real ranking."""
+    total = cur.execute("SELECT COUNT(*) AS cnt FROM service_ratings").fetchone()["cnt"]
+    distinct_cnt = cur.execute("SELECT COUNT(DISTINCT officer_name) AS cnt FROM service_ratings").fetchone()["cnt"]
+    if total == 0 or total > 16 or distinct_cnt > 1:
+        return
+    rows = cur.execute("SELECT id, created_at FROM service_ratings ORDER BY created_at ASC, id ASC").fetchall()
+    off_map = {
+        r["id"]: r["full_name"]
+        for r in cur.execute("SELECT id, full_name FROM officers WHERE active = 1 ORDER BY id ASC").fetchall()
+    }
+    if len(off_map) < 2:
+        return
+    ids = sorted(off_map.keys())
+    pair_ids = []
+    for a_idx, b_idx in [(0, 2), (0, 4), (1, 2), (3, 0), (1, 4), (2, 4)]:
+        if a_idx < len(ids) and b_idx < len(ids) and ids[a_idx] != ids[b_idx]:
+            pair_ids.append((ids[a_idx], ids[b_idx]))
+    if not pair_ids:
+        return
+    now_ms = int(time.time() * 1000)
+    for idx, r in enumerate(rows):
+        o1, o2 = pair_ids[idx % len(pair_ids)]
+        pair_name = f"{off_map[o1]} & {off_map[o2]}"
+        cur.execute("UPDATE service_ratings SET officer_name = ? WHERE id = ?", (pair_name, r["id"]))
+        d_str = datetime.fromtimestamp((r["created_at"] or now_ms) / 1000.0).strftime("%Y-%m-%d")
+        cur.execute(
+            "INSERT OR IGNORE INTO duty_schedules (duty_date, officer1_id, officer2_id, updated_at) VALUES (?, ?, ?, ?)",
+            (d_str, o1, o2, now_ms),
         )
 
 
@@ -532,6 +1017,52 @@ def init_db():
                 )
                 """
             )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS wa_reminder_config (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    business_name TEXT NOT NULL,
+                    business_phone TEXT NOT NULL,
+                    provider TEXT NOT NULL DEFAULT 'wa_web',
+                    api_url TEXT DEFAULT '',
+                    phone_number_id TEXT DEFAULT '',
+                    api_token TEXT DEFAULT '',
+                    auto_send_enabled INTEGER NOT NULL DEFAULT 0,
+                    auto_send_time TEXT NOT NULL DEFAULT '16:00',
+                    message_template TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS wa_reminder_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    duty_date TEXT NOT NULL,
+                    officer_id INTEGER,
+                    officer_name TEXT NOT NULL,
+                    officer_whatsapp TEXT NOT NULL,
+                    sender_whatsapp TEXT NOT NULL,
+                    channel TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    detail TEXT DEFAULT '',
+                    message_text TEXT NOT NULL,
+                    sent_by TEXT DEFAULT 'Admin',
+                    created_at INTEGER NOT NULL
+                )
+                """
+            )
+
+            now_ms_cfg = int(time.time() * 1000)
+            if cur.execute("SELECT COUNT(*) AS cnt FROM wa_reminder_config WHERE id = 1").fetchone()["cnt"] == 0:
+                cur.execute(
+                    """
+                    INSERT INTO wa_reminder_config
+                    (id, business_name, business_phone, provider, api_url, phone_number_id, api_token, auto_send_enabled, auto_send_time, message_template, updated_at)
+                    VALUES (1, ?, ?, 'wa_web', '', '', '', 0, '16:00', ?, ?)
+                    """,
+                    (DEFAULT_WA_BUSINESS_NAME, DEFAULT_WA_BUSINESS_PHONE, DEFAULT_WA_REMINDER_TEMPLATE, now_ms_cfg),
+                )
 
             if cur.execute("SELECT COUNT(*) AS cnt FROM rating_indicators").fetchone()["cnt"] == 0:
                 cur.executemany(
@@ -565,7 +1096,26 @@ def init_db():
                         (today_str, o1, o2, now_ms),
                     )
 
+            # Seed tomorrow's default 2-officer assignment if missing
+            tomorrow_str = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+            if cur.execute("SELECT COUNT(*) AS cnt FROM duty_schedules WHERE duty_date = ?", (tomorrow_str,)).fetchone()["cnt"] == 0:
+                all_off_rows = cur.execute("SELECT id FROM officers WHERE active = 1 ORDER BY id ASC").fetchall()
+                if len(all_off_rows) >= 4:
+                    t1, t2 = all_off_rows[2]["id"], all_off_rows[3]["id"]
+                elif len(all_off_rows) >= 2:
+                    t1, t2 = all_off_rows[0]["id"], all_off_rows[1]["id"]
+                elif len(all_off_rows) == 1:
+                    t1, t2 = all_off_rows[0]["id"], None
+                else:
+                    t1, t2 = None, None
+                if t1 or t2:
+                    cur.execute(
+                        "INSERT INTO duty_schedules (duty_date, officer1_id, officer2_id, updated_at) VALUES (?, ?, ?, ?)",
+                        (tomorrow_str, t1, t2, now_ms),
+                    )
+
             seed_historical_dummy_data(cur)
+            ensure_varied_seeded_ratings(cur)
             conn.commit()
             sync_today_officers_to_state(conn)
             conn.commit()
@@ -574,9 +1124,11 @@ def init_db():
 
 
 def check_and_reset_1700_loop():
-    """Background watcher checking every 15s for 17:00 WIB daily queue reset."""
+    """Background watcher checking every 15s for 17:00 WIB daily queue reset and auto WA reminders."""
+    tick = 0
     while True:
         time.sleep(15)
+        tick += 1
         try:
             with DB_LOCK:
                 conn = get_db_connection()
@@ -593,6 +1145,8 @@ def check_and_reset_1700_loop():
                             conn.commit()
                             sys.stdout.write(f"[PASTI-JAKSEL] Antrian direset otomatis untuk siklus {updated['cycleKey']}\n")
                             sys.stdout.flush()
+                    if tick % 4 == 0:
+                        run_auto_wa_reminder_check(conn)
                 finally:
                     conn.close()
         except Exception:
@@ -1241,6 +1795,90 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
             )
             return
 
+        if path == "/api/wa-reminders":
+            tomorrow_default = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+            date_str = (query.get("date", [tomorrow_default])[0] or tomorrow_default).strip()[:10]
+            try:
+                datetime.strptime(date_str, "%Y-%m-%d")
+            except ValueError:
+                date_str = tomorrow_default
+            day_name, date_label, hours = format_date_id(date_str)
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    cfg = get_wa_config(conn)
+                    officers = get_officers_for_reminder_date(conn, date_str, cfg)
+                    logs = conn.execute(
+                        "SELECT * FROM wa_reminder_logs ORDER BY created_at DESC, id DESC LIMIT 40"
+                    ).fetchall()
+                    self.send_json(
+                        200,
+                        {
+                            "config": serialize_wa_config(cfg),
+                            "targetDate": date_str,
+                            "targetDayName": day_name,
+                            "targetDateFormatted": date_label,
+                            "serviceHours": hours,
+                            "officers": officers,
+                            "logs": [row_to_dict(r) for r in logs],
+                        },
+                    )
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/ratings/monthly-recap":
+            month_str = (query.get("month", [""])[0] or datetime.now().strftime("%Y-%m")).strip()
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    recap = compute_monthly_best_officers(conn, month_str)
+                    self.send_json(200, recap)
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/ratings/monthly-recap.csv":
+            month_str = (query.get("month", [""])[0] or datetime.now().strftime("%Y-%m")).strip()
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    recap = compute_monthly_best_officers(conn, month_str)
+                finally:
+                    conn.close()
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow([
+                "Peringkat",
+                "Nama Petugas",
+                "NIP",
+                "Jabatan",
+                "Hari Piket",
+                "Jumlah Penilaian",
+                "Skor Bintang 5",
+                "Rata-rata Skor (1-5)",
+                "Tingkat Kepuasan (%)",
+                "Indeks Kinerja Berbobot",
+                "Predikat",
+            ])
+            for item in recap["rankings"]:
+                writer.writerow([
+                    item["rank"] if item["rank"] is not None else "-",
+                    item["full_name"],
+                    item["nip"],
+                    item["position"],
+                    item["duty_days"],
+                    item["rating_count"],
+                    item["five_star_count"],
+                    f"{item['avg_score']:.2f}",
+                    f"{item['satisfaction_pct']:.1f}",
+                    f"{item['weighted_score']:.2f}",
+                    item["predicate"],
+                ])
+            csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+            self.send_bytes(200, "text/csv; charset=utf-8", csv_bytes, f"rekap_petugas_terbaik_{recap['month']}.csv")
+            return
+
         if path == "/api/tts/status":
             self.send_json(
                 200,
@@ -1591,6 +2229,91 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                     conn.close()
             return
 
+        if path == "/api/wa-reminders/send":
+            tomorrow_default = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+            duty_date = str(data.get("duty_date") or tomorrow_default).strip()[:10]
+            try:
+                datetime.strptime(duty_date, "%Y-%m-%d")
+            except ValueError:
+                self.send_json(400, {"error": "Format tanggal piket harus YYYY-MM-DD."})
+                return
+            mode = str(data.get("mode") or "wa_web").strip()
+            target_off = data.get("officer_id", "all")
+            custom_msg = str(data.get("custom_message") or "").strip()
+            sent_by = str(data.get("sent_by") or "Admin").strip()
+            now_ms = int(time.time() * 1000)
+
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    cfg = get_wa_config(conn)
+                    officers = get_officers_for_reminder_date(conn, duty_date, cfg)
+                    if not officers:
+                        self.send_json(404, {"error": f"Belum ada petugas terjadwal pada tanggal {duty_date}."})
+                        return
+                    if str(target_off) != "all":
+                        try:
+                            target_id = int(target_off)
+                        except (TypeError, ValueError):
+                            self.send_json(400, {"error": "ID petugas tidak valid."})
+                            return
+                        officers = [o for o in officers if o["officer_id"] == target_id]
+                        if not officers:
+                            self.send_json(404, {"error": "Petugas tidak ditemukan pada jadwal tanggal tersebut."})
+                            return
+
+                    results = []
+                    sender_phone = cfg.get("business_phone") or DEFAULT_WA_BUSINESS_PHONE
+                    for off in officers:
+                        msg_text = custom_msg if (custom_msg and len(officers) == 1) else off["message_preview"]
+                        if mode == "api":
+                            ok, detail = dispatch_wa_api_message(cfg, off["whatsapp"], msg_text)
+                            status_lbl = "Terkirim" if ok else "Gagal"
+                            channel_lbl = "API Meta Cloud" if cfg.get("provider") == "meta_cloud_api" else "API Gateway WA Bisnis"
+                        else:
+                            ok = bool(off["whatsapp_normalized"])
+                            status_lbl = "Dibuka di WA Bisnis" if ok else "Gagal"
+                            detail = "Siap dikirim melalui WhatsApp Bisnis Web/Aplikasi." if ok else "Nomor WhatsApp petugas belum valid."
+                            channel_lbl = "WA Bisnis Web/App"
+
+                        wa_url = build_wa_me_url(off["whatsapp_normalized"], msg_text)
+                        conn.execute(
+                            """
+                            INSERT INTO wa_reminder_logs
+                            (duty_date, officer_id, officer_name, officer_whatsapp, sender_whatsapp, channel, status, detail, message_text, sent_by, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                duty_date,
+                                off["officer_id"],
+                                off["full_name"],
+                                off["whatsapp"],
+                                sender_phone,
+                                channel_lbl,
+                                status_lbl,
+                                detail,
+                                msg_text,
+                                sent_by,
+                                now_ms,
+                            ),
+                        )
+                        results.append(
+                            {
+                                "officer_id": off["officer_id"],
+                                "full_name": off["full_name"],
+                                "whatsapp": off["whatsapp"],
+                                "ok": ok,
+                                "status": status_lbl,
+                                "detail": detail,
+                                "wa_url": wa_url,
+                            }
+                        )
+                    conn.commit()
+                    self.send_json(200, {"ok": any(r["ok"] for r in results), "results": results})
+                finally:
+                    conn.close()
+            return
+
         if path == "/api/tts":
             text = data.get("text", "")
             voice = data.get("voice", DEFAULT_TTS_VOICE)
@@ -1763,6 +2486,59 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                     conn.commit()
                     updated = conn.execute("SELECT * FROM rating_indicators WHERE id = ?", (ind_id,)).fetchone()
                     self.send_json(200, {"ok": True, "indicator": row_to_dict(updated)})
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/wa-reminders/config":
+            now_ms = int(time.time() * 1000)
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    existing = get_wa_config(conn)
+                    b_name = str(data.get("business_name", existing["business_name"])).strip() or DEFAULT_WA_BUSINESS_NAME
+                    b_phone = str(data.get("business_phone", existing["business_phone"])).strip()
+                    if not normalize_wa_number(b_phone):
+                        self.send_json(400, {"error": "Nomor WhatsApp Bisnis BPS Jaksel tidak valid."})
+                        return
+                    provider = str(data.get("provider", existing["provider"])).strip()
+                    if provider not in ("wa_web", "meta_cloud_api", "custom_gateway"):
+                        provider = "wa_web"
+                    api_url = str(data.get("api_url", existing["api_url"])).strip()
+                    phone_number_id = str(data.get("phone_number_id", existing["phone_number_id"])).strip()
+                    if data.get("clear_api_token"):
+                        api_token = ""
+                    else:
+                        new_tok = str(data.get("api_token") or "").strip()
+                        api_token = new_tok if new_tok else (existing["api_token"] or "")
+                    auto_enabled = 1 if data.get("auto_send_enabled") else 0
+                    auto_time = str(data.get("auto_send_time", existing["auto_send_time"])).strip() or "16:00"
+                    if not re.match(r"^\d{2}:\d{2}$", auto_time):
+                        auto_time = "16:00"
+                    msg_tpl = str(data.get("message_template", existing["message_template"])).strip() or DEFAULT_WA_REMINDER_TEMPLATE
+
+                    conn.execute(
+                        """
+                        INSERT INTO wa_reminder_config
+                        (id, business_name, business_phone, provider, api_url, phone_number_id, api_token, auto_send_enabled, auto_send_time, message_template, updated_at)
+                        VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET
+                            business_name = excluded.business_name,
+                            business_phone = excluded.business_phone,
+                            provider = excluded.provider,
+                            api_url = excluded.api_url,
+                            phone_number_id = excluded.phone_number_id,
+                            api_token = excluded.api_token,
+                            auto_send_enabled = excluded.auto_send_enabled,
+                            auto_send_time = excluded.auto_send_time,
+                            message_template = excluded.message_template,
+                            updated_at = excluded.updated_at
+                        """,
+                        (b_name, b_phone, provider, api_url, phone_number_id, api_token, auto_enabled, auto_time, msg_tpl, now_ms),
+                    )
+                    conn.commit()
+                    updated = get_wa_config(conn)
+                    self.send_json(200, {"ok": True, "config": serialize_wa_config(updated)})
                 finally:
                     conn.close()
             return

@@ -37,7 +37,7 @@ Akses aplikasi melalui browser:
 | `penilaian.html` | Form penilaian layanan 1–5 bintang berdasarkan indikator aktif dari menu Admin; otomatis kembali ke `visitor.html`. |
 | `login.html` | Halaman login terdedikasi (tanpa modal) yang langsung mengarahkan sesuai role (`operator.html` / `admin.html`). |
 | `operator.html` | **Dashboard** (KPI, grafik kunjungan harian, **Line Chart** tren 1 minggu, grafik keperluan/JK/pekerjaan/usia + **Unduh CSV** per grafik), **Antrian & Pelayanan** (wajib isi biodata pada siklus 17.00 berjalan sebelum dipanggil + panggilan suara AI Bahasa Indonesia `id-ID-GadisNeural` / `id-ID-ArdiNeural`), **Penilaian Layanan** (filter tanggal, pencarian, jumlah baris per halaman). |
-| `admin.html` | **Petugas** (CRUD petugas, tombol `+ Tambah Petugas`, unggah **Foto Petugas** 256×256 px, multi-role `Operator`/`Admin`), **Jadwal & Matrik Piket** (kalender interaktif 2 petugas/hari, ekspor/impor `.xlsx`, penggantian petugas hari ini beserta alasan), **Akses Penilaian Layanan**, **Database Pengunjung** (+ ekspor CSV), dan **Pengaturan Layar & Printer**. |
+| `admin.html` | **Petugas** (CRUD petugas, tombol `+ Tambah Petugas`, unggah **Foto Petugas** 256×256 px, multi-role `Operator`/`Admin`), **Jadwal & Matrik Piket** (kalender interaktif 2 petugas/hari, ekspor/impor `.xlsx`, penggantian petugas hari ini beserta alasan), **Pengingat WA Piket** (pengingat operator bertugas besok dari nomor WhatsApp Bisnis BPS Jaksel via WA Web/App, Meta Cloud API, atau Gateway Custom + riwayat log & template pesan), **Akses Penilaian Layanan**, **Rekap Petugas Terbaik** (penilaian bulanan lengkap dengan Podium Top 3, indeks kinerja berbobot, grafik perbandingan, dan ekspor CSV), **Database Pengunjung** (+ ekspor CSV), dan **Pengaturan Layar & Printer**. |
 
 ---
 
@@ -66,20 +66,20 @@ Akses aplikasi melalui browser:
 
 ## 5. Sinkronisasi Antar PC (Antigravity Rumah <-> PC Kantor)
 
-1. Push repository ini ke **GitHub Private Repository** Anda:
+1. Push repository ini ke **GitHub Repository** Anda:
    ```bash
-   git remote add origin https://github.com/<USERNAME_ANDA>/pasti-jaksel.git
+   git remote add origin https://github.com/dimasfuu/PASTI-JAKSEL-V.2.0.git
    git branch -M main
    git push -u origin main
    ```
 2. Di PC kantor, jalankan sekali:
    ```bash
-   git clone https://github.com/<USERNAME_ANDA>/pasti-jaksel.git
-   cd pasti-jaksel
+   git clone https://github.com/dimasfuu/PASTI-JAKSEL-V.2.0.git
+   cd PASTI-JAKSEL-V.2.0
    pip install -r requirements.txt
    python server.py 8080
    ```
-3. Buka folder `pasti-jaksel` di **Antigravity** PC kantor. Setiap selesai bekerja di satu PC, jalankan `git add . && git commit -m "..." && git push`, dan jalankan `git pull` di PC lainnya.
+3. Buka folder `PASTI-JAKSEL-V.2.0` di **Antigravity** PC kantor. Setiap selesai bekerja di satu PC, jalankan `git add . && git commit -m "..." && git push`, dan jalankan `git pull` di PC lainnya.
 
 ---
 

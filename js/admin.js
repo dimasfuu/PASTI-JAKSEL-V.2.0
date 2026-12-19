@@ -185,6 +185,8 @@
       loadGuestbook();
       loadIndicators();
       loadRatings();
+      loadWaReminders();
+      loadMonthlyBestOfficers();
     } else {
       switchOpBtn.style.display = "none";
       if (Auth.isAuthenticated() && !Auth.hasRole("admin")) {
@@ -239,6 +241,8 @@
       });
       if (target === "officers") loadOfficers();
       if (target === "schedule") loadSchedule();
+      if (target === "wa-reminder") loadWaReminders();
+      if (target === "best-officers") loadMonthlyBestOfficers();
       if (target === "guestbook") loadGuestbook();
       if (target === "ratings") {
         loadIndicators();
@@ -1101,6 +1105,448 @@
       showToast("Antrian berhasil direset.");
     }
   });
+
+  // ==================== Pengingat WA Bisnis Petugas Besok ====================
+  var waSenderBadgeEl = document.getElementById("wa-sender-badge");
+  var waTargetDateEl = document.getElementById("wa-target-date");
+  var waTargetDateInfoEl = document.getElementById("wa-target-date-info");
+  var waTomorrowListEl = document.getElementById("wa-tomorrow-officers-list");
+  var waLogsTbodyEl = document.getElementById("wa-logs-tbody");
+  var waBusinessNameEl = document.getElementById("wa-business-name");
+  var waBusinessPhoneEl = document.getElementById("wa-business-phone");
+  var waProviderEl = document.getElementById("wa-provider");
+  var waApiFieldsEl = document.getElementById("wa-api-fields");
+  var waGroupPhoneIdEl = document.getElementById("wa-group-phone-id");
+  var waGroupApiUrlEl = document.getElementById("wa-group-api-url");
+  var waPhoneNumberIdEl = document.getElementById("wa-phone-number-id");
+  var waApiUrlEl = document.getElementById("wa-api-url");
+  var waApiTokenEl = document.getElementById("wa-api-token");
+  var waTokenHintEl = document.getElementById("wa-token-hint");
+  var waAutoEnabledEl = document.getElementById("wa-auto-enabled");
+  var waAutoTimeEl = document.getElementById("wa-auto-time");
+  var waMessageTemplateEl = document.getElementById("wa-message-template");
+  var formWaConfigEl = document.getElementById("form-wa-config");
+
+  var waLastLoadedDate = "";
+  var waLastConfig = null;
+  var waLastOfficers = [];
+
+  function toggleWaApiFields() {
+    if (!waProviderEl || !waApiFieldsEl) return;
+    var p = waProviderEl.value;
+    if (p === "wa_web") {
+      waApiFieldsEl.style.display = "none";
+    } else {
+      waApiFieldsEl.style.display = "block";
+      if (waGroupPhoneIdEl) waGroupPhoneIdEl.style.display = p === "meta_cloud_api" ? "block" : "none";
+      if (waGroupApiUrlEl) waGroupApiUrlEl.style.display = p === "custom_gateway" ? "block" : "none";
+    }
+  }
+  if (waProviderEl) waProviderEl.addEventListener("change", toggleWaApiFields);
+
+  function copyTextToClipboard(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text);
+    }
+    return new Promise(function (resolve) {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } catch (e) {}
+      ta.remove();
+      resolve();
+    });
+  }
+
+  function currentAdminSenderName() {
+    var sess = Auth.getSession();
+    return (sess && (sess.full_name || sess.username)) || "Admin";
+  }
+
+  function renderWaLogs(logs) {
+    if (!waLogsTbodyEl) return;
+    if (!logs || logs.length === 0) {
+      waLogsTbodyEl.innerHTML =
+        '<tr><td colspan="7" style="text-align:center; padding:18px; color:var(--text-soft);">Belum ada riwayat pengingat dikirim.</td></tr>';
+      return;
+    }
+    waLogsTbodyEl.innerHTML = logs
+      .map(function (lg) {
+        var stCls = lg.status === "Gagal" ? "predicate-pill fair" : "wa-status-pill sent";
+        return [
+          "<tr>",
+          "  <td>" + escapeHtml(formatDateTimeShort(lg.created_at)) + "</td>",
+          "  <td>" + escapeHtml(lg.duty_date) + "</td>",
+          "  <td><strong>" + escapeHtml(lg.officer_name) + "</strong></td>",
+          "  <td>" + escapeHtml(lg.officer_whatsapp) + "</td>",
+          "  <td>" + escapeHtml(lg.sender_whatsapp) + "</td>",
+          "  <td>" + escapeHtml(lg.channel) + "</td>",
+          '  <td><span class="' + stCls + '" title="' + escapeHtml(lg.detail || "") + '">' + escapeHtml(lg.status) + "</span></td>",
+          "</tr>"
+        ].join("");
+      })
+      .join("");
+  }
+
+  function loadWaReminders(dateOverride) {
+    if (!hasAdminAccess() || !waTomorrowListEl) return;
+    var reqDate = dateOverride !== undefined ? dateOverride : (waTargetDateEl ? waTargetDateEl.value : "");
+    API.getWaReminders(reqDate)
+      .then(function (data) {
+        var cfg = data.config || {};
+        waLastConfig = cfg;
+        waLastLoadedDate = data.targetDate || "";
+        waLastOfficers = data.officers || [];
+
+        if (waTargetDateEl && data.targetDate) waTargetDateEl.value = data.targetDate;
+        if (waSenderBadgeEl) {
+          waSenderBadgeEl.textContent = "WA Bisnis: " + (cfg.business_phone || "-");
+        }
+        if (waTargetDateInfoEl) {
+          waTargetDateInfoEl.innerHTML =
+            "Jadwal piket: <strong>" +
+            escapeHtml(data.targetDayName + ", " + data.targetDateFormatted) +
+            "</strong> &bull; Jam layanan: " +
+            escapeHtml(data.serviceHours || "-");
+        }
+
+        if (waBusinessNameEl) waBusinessNameEl.value = cfg.business_name || "";
+        if (waBusinessPhoneEl) waBusinessPhoneEl.value = cfg.business_phone || "";
+        if (waProviderEl) waProviderEl.value = cfg.provider || "wa_web";
+        if (waPhoneNumberIdEl) waPhoneNumberIdEl.value = cfg.phone_number_id || "";
+        if (waApiUrlEl) waApiUrlEl.value = cfg.api_url || "";
+        if (waApiTokenEl) waApiTokenEl.value = "";
+        if (waTokenHintEl) {
+          waTokenHintEl.textContent = cfg.has_api_token
+            ? "Token tersimpan: " + (cfg.api_token_masked || "••••") + " (kosongkan jika tidak diganti)."
+            : "Belum ada token API tersimpan.";
+        }
+        if (waAutoEnabledEl) waAutoEnabledEl.checked = Boolean(cfg.auto_send_enabled);
+        if (waAutoTimeEl) waAutoTimeEl.value = cfg.auto_send_time || "16:00";
+        if (waMessageTemplateEl) waMessageTemplateEl.value = cfg.message_template || "";
+        toggleWaApiFields();
+
+        if (waLastOfficers.length === 0) {
+          waTomorrowListEl.innerHTML =
+            '<div class="queue-empty">Belum ada petugas piket yang dijadwalkan pada tanggal <strong>' +
+            escapeHtml(data.targetDate) +
+            "</strong>. Atur jadwal di tab <strong>Jadwal &amp; Matrik Piket</strong>.</div>";
+        } else {
+          var isApiMode = cfg.provider === "meta_cloud_api" || cfg.provider === "custom_gateway";
+          waTomorrowListEl.innerHTML = waLastOfficers
+            .map(function (off) {
+              var hasPhoto = off.photo_data && off.photo_data.indexOf("data:image/") === 0;
+              var avatarHtml = hasPhoto
+                ? '<img src="' + off.photo_data + '" alt="' + escapeHtml(off.full_name) + '" class="officer-avatar-img" style="cursor:default;" />'
+                : '<div class="officer-avatar-initials">' + escapeHtml(getOfficerInitials(off.full_name)) + "</div>";
+              var pillCls = off.reminded ? "wa-status-pill sent" : "wa-status-pill pending";
+              return [
+                '<div class="wa-officer-card" data-oid="' + off.officer_id + '">',
+                '  <div class="wa-officer-head">',
+                '    <div class="wa-officer-profile">',
+                "      " + avatarHtml,
+                "      <div>",
+                '        <div class="wa-officer-name">Petugas ' + off.slot + ": " + escapeHtml(off.full_name) + "</div>",
+                '        <div class="wa-officer-meta">' + escapeHtml(off.position) + " &bull; WA: <strong>" + escapeHtml(off.whatsapp) + "</strong></div>",
+                "      </div>",
+                "    </div>",
+                '    <span class="' + pillCls + '">' + escapeHtml(off.last_status) + "</span>",
+                "  </div>",
+                '  <pre class="wa-msg-preview">' + escapeHtml(off.message_preview) + "</pre>",
+                '  <div class="wa-actions-row">',
+                '    <button type="button" class="btn-primary btn-compact-primary btn-wa-open" data-oid="' + off.officer_id + '">Kirim via WA Bisnis</button>',
+                isApiMode
+                  ? '    <button type="button" class="btn-secondary btn-wa-api" data-oid="' + off.officer_id + '" style="padding:7px 12px; font-size:0.8rem;">Kirim Otomatis (API)</button>'
+                  : "",
+                '    <button type="button" class="btn-compact btn-wa-copy" data-oid="' + off.officer_id + '">Salin Pesan</button>',
+                "  </div>",
+                "</div>"
+              ].join("");
+            })
+            .join("");
+
+          Array.prototype.forEach.call(waTomorrowListEl.querySelectorAll(".btn-wa-open"), function (btn) {
+            btn.addEventListener("click", function () {
+              var oid = parseInt(btn.getAttribute("data-oid"), 10);
+              var target = waLastOfficers.find(function (x) { return x.officer_id === oid; });
+              if (!target) return;
+              if (target.wa_url) {
+                window.open(target.wa_url, "_blank", "noopener");
+              }
+              API.sendWaReminder({
+                duty_date: waLastLoadedDate,
+                officer_id: oid,
+                mode: "wa_web",
+                sent_by: currentAdminSenderName()
+              })
+                .then(function () {
+                  showToast("Membuka WhatsApp Bisnis untuk mengirim pengingat ke " + target.full_name + ".");
+                  loadWaReminders(waLastLoadedDate);
+                })
+                .catch(function (err) { showToast(err.message); });
+            });
+          });
+
+          Array.prototype.forEach.call(waTomorrowListEl.querySelectorAll(".btn-wa-api"), function (btn) {
+            btn.addEventListener("click", function () {
+              var oid = parseInt(btn.getAttribute("data-oid"), 10);
+              var target = waLastOfficers.find(function (x) { return x.officer_id === oid; });
+              if (!target) return;
+              API.sendWaReminder({
+                duty_date: waLastLoadedDate,
+                officer_id: oid,
+                mode: "api",
+                sent_by: currentAdminSenderName()
+              })
+                .then(function (res) {
+                  var first = res.results && res.results[0];
+                  showToast((first && first.detail) || "Proses kirim API selesai.");
+                  loadWaReminders(waLastLoadedDate);
+                })
+                .catch(function (err) { showToast(err.message); });
+            });
+          });
+
+          Array.prototype.forEach.call(waTomorrowListEl.querySelectorAll(".btn-wa-copy"), function (btn) {
+            btn.addEventListener("click", function () {
+              var oid = parseInt(btn.getAttribute("data-oid"), 10);
+              var target = waLastOfficers.find(function (x) { return x.officer_id === oid; });
+              if (!target) return;
+              copyTextToClipboard(target.message_preview).then(function () {
+                showToast("Pesan pengingat untuk " + target.full_name + " disalin.");
+              });
+            });
+          });
+        }
+
+        renderWaLogs(data.logs || []);
+      })
+      .catch(function (err) {
+        waTomorrowListEl.innerHTML = '<div class="form-error show">' + escapeHtml(err.message) + "</div>";
+      });
+  }
+
+  var btnWaLoadDate = document.getElementById("btn-wa-load-date");
+  if (btnWaLoadDate) {
+    btnWaLoadDate.addEventListener("click", function () {
+      loadWaReminders(waTargetDateEl.value);
+    });
+  }
+  var btnRefreshWaLogs = document.getElementById("btn-refresh-wa-logs");
+  if (btnRefreshWaLogs) {
+    btnRefreshWaLogs.addEventListener("click", function () {
+      loadWaReminders(waLastLoadedDate);
+    });
+  }
+  var btnWaSendAll = document.getElementById("btn-wa-send-all");
+  if (btnWaSendAll) {
+    btnWaSendAll.addEventListener("click", function () {
+      if (!waLastOfficers.length) {
+        showToast("Belum ada petugas piket terjadwal pada tanggal tersebut.");
+        return;
+      }
+      var mode =
+        waLastConfig && (waLastConfig.provider === "meta_cloud_api" || waLastConfig.provider === "custom_gateway")
+          ? "api"
+          : "wa_web";
+      if (mode === "wa_web" && waLastOfficers[0] && waLastOfficers[0].wa_url) {
+        window.open(waLastOfficers[0].wa_url, "_blank", "noopener");
+      }
+      API.sendWaReminder({
+        duty_date: waLastLoadedDate,
+        officer_id: "all",
+        mode: mode,
+        sent_by: currentAdminSenderName()
+      })
+        .then(function (res) {
+          var count = (res.results || []).length;
+          showToast(
+            mode === "api"
+              ? "Pengingat API diproses untuk " + count + " petugas piket."
+              : "Pengingat dicatat untuk " + count + " petugas piket. Klik tombol per petugas jika browser membatasi popup tab kedua."
+          );
+          loadWaReminders(waLastLoadedDate);
+        })
+        .catch(function (err) { showToast(err.message); });
+    });
+  }
+
+  if (formWaConfigEl) {
+    formWaConfigEl.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var payload = {
+        business_name: waBusinessNameEl.value.trim(),
+        business_phone: waBusinessPhoneEl.value.trim(),
+        provider: waProviderEl.value,
+        phone_number_id: waPhoneNumberIdEl.value.trim(),
+        api_url: waApiUrlEl.value.trim(),
+        api_token: waApiTokenEl.value.trim(),
+        auto_send_enabled: waAutoEnabledEl.checked ? 1 : 0,
+        auto_send_time: waAutoTimeEl.value || "16:00",
+        message_template: waMessageTemplateEl.value.trim()
+      };
+      API.saveWaReminderConfig(payload)
+        .then(function () {
+          showToast("Konfigurasi WhatsApp Bisnis BPS Jaksel berhasil disimpan.");
+          loadWaReminders(waLastLoadedDate);
+        })
+        .catch(function (err) { showToast(err.message); });
+    });
+  }
+
+  // ==================== Rekap Penilaian Petugas Terbaik Bulanan ====================
+  var bestTitleEl = document.getElementById("best-officers-title");
+  var bestMonthInputEl = document.getElementById("best-month-input");
+  var bestExportCsvEl = document.getElementById("btn-best-export-csv");
+  var bestKpiTotalEl = document.getElementById("best-kpi-total");
+  var bestKpiAvgEl = document.getElementById("best-kpi-avg");
+  var bestKpiRatedEl = document.getElementById("best-kpi-rated");
+  var bestKpiWinnerEl = document.getElementById("best-kpi-winner");
+  var bestPodiumGridEl = document.getElementById("best-podium-grid");
+  var bestScoreBarsEl = document.getElementById("best-score-bars");
+  var bestOfficersTbodyEl = document.getElementById("best-officers-tbody");
+
+  function getCurrentMonthKey() {
+    var d = new Date();
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+  }
+
+  function predicateClass(pred) {
+    if (pred === "Sangat Baik") return "excellent";
+    if (pred === "Baik") return "good";
+    if (pred === "Cukup" || pred === "Perlu Pembinaan") return "fair";
+    return "none";
+  }
+
+  function loadMonthlyBestOfficers() {
+    if (!hasAdminAccess() || !bestOfficersTbodyEl) return;
+    if (bestMonthInputEl && !bestMonthInputEl.value) {
+      bestMonthInputEl.value = getCurrentMonthKey();
+    }
+    var monthKey = (bestMonthInputEl && bestMonthInputEl.value) || getCurrentMonthKey();
+    if (bestExportCsvEl) {
+      bestExportCsvEl.href = "/api/ratings/monthly-recap.csv?month=" + encodeURIComponent(monthKey);
+    }
+
+    API.getMonthlyBestOfficers(monthKey)
+      .then(function (data) {
+        var summary = data.summary || {};
+        var rankings = data.rankings || [];
+        if (bestTitleEl) {
+          bestTitleEl.textContent = "Rekap Penilaian Petugas / Operator Terbaik • " + (data.monthLabel || monthKey);
+        }
+        if (bestKpiTotalEl) bestKpiTotalEl.textContent = String(summary.totalRatings || 0);
+        if (bestKpiAvgEl) bestKpiAvgEl.textContent = Number(summary.avgScore || 0).toFixed(2) + " / 5";
+        if (bestKpiRatedEl) bestKpiRatedEl.textContent = (summary.ratedOfficers || 0) + " / " + (summary.totalOfficers || 0);
+        if (bestKpiWinnerEl) {
+          bestKpiWinnerEl.textContent = summary.bestOfficer ? summary.bestOfficer.full_name : "Belum Ada";
+        }
+
+        // Top 3 Podium (display order #2, #1, #3 when 3 rated officers exist)
+        var rated = rankings.filter(function (r) { return r.rating_count > 0; }).slice(0, 3);
+        if (bestPodiumGridEl) {
+          if (rated.length === 0) {
+            bestPodiumGridEl.innerHTML =
+              '<div class="queue-empty" style="grid-column: 1 / -1;">Belum ada penilaian masuk pada bulan ' +
+              escapeHtml(data.monthLabel || monthKey) +
+              ".</div>";
+          } else {
+            var displayOrder = rated.length === 3 ? [rated[1], rated[0], rated[2]] : rated;
+            bestPodiumGridEl.innerHTML = displayOrder
+              .map(function (r) {
+                var rankCls = "rank-" + r.rank;
+                var medalLbl = r.rank === 1 ? "Juara 1 • Terbaik" : r.rank === 2 ? "Peringkat 2" : "Peringkat 3";
+                var hasPhoto = r.photo_data && r.photo_data.indexOf("data:image/") === 0;
+                var avatar = hasPhoto
+                  ? '<img src="' + r.photo_data + '" alt="' + escapeHtml(r.full_name) + '" class="podium-avatar-img" />'
+                  : '<div class="podium-avatar-initials">' + escapeHtml(getOfficerInitials(r.full_name)) + "</div>";
+                return [
+                  '<div class="podium-card ' + rankCls + '">',
+                  '  <span class="podium-medal">' + medalLbl + "</span>",
+                  "  " + avatar,
+                  '  <div class="podium-name">' + escapeHtml(r.full_name) + "</div>",
+                  '  <div class="podium-pos">' + escapeHtml(r.position) + "</div>",
+                  '  <div class="podium-score">' + Number(r.avg_score).toFixed(2) + ' <span style="font-size:0.9rem; color:var(--text-soft);">/ 5</span></div>',
+                  '  <div class="podium-stats-row">',
+                  "    <span>" + r.rating_count + " ulasan</span>",
+                  "    <span>" + r.duty_days + " hari piket</span>",
+                  "    <span>Indeks " + Number(r.weighted_score).toFixed(2) + "</span>",
+                  "  </div>",
+                  "</div>"
+                ].join("");
+              })
+              .join("");
+          }
+        }
+
+        // Comparison bars
+        if (bestScoreBarsEl) {
+          if (rated.length === 0) {
+            bestScoreBarsEl.innerHTML = '<div style="font-size:0.84rem; color:var(--text-soft);">Belum ada grafik perbandingan bulan ini.</div>';
+          } else {
+            bestScoreBarsEl.innerHTML = rankings
+              .filter(function (r) { return r.rating_count > 0; })
+              .map(function (r) {
+                var pct = Math.min(100, Math.round((r.avg_score / 5) * 100));
+                return [
+                  '<div class="rating-bar-row">',
+                  '  <div class="rating-bar-head">',
+                  "    <span>#" + r.rank + " &bull; " + escapeHtml(r.full_name) + " (" + r.rating_count + " ulasan)</span>",
+                  "    <span>" + Number(r.avg_score).toFixed(2) + " / 5 (" + Number(r.satisfaction_pct).toFixed(1) + "%)</span>",
+                  "  </div>",
+                  '  <div class="rating-bar-track"><div class="rating-bar-fill" style="width:' + pct + '%;"></div></div>',
+                  "</div>"
+                ].join("");
+              })
+              .join("");
+          }
+        }
+
+        // Full monthly table
+        if (rankings.length === 0) {
+          bestOfficersTbodyEl.innerHTML =
+            '<tr><td colspan="10" style="text-align:center; padding:22px; color:var(--text-soft);">Belum ada data petugas.</td></tr>';
+          return;
+        }
+        bestOfficersTbodyEl.innerHTML = rankings
+          .map(function (r) {
+            var rankHtml =
+              r.rank !== null
+                ? '<span class="rank-badge' + (r.rank <= 3 ? " r" + r.rank : "") + '">#' + r.rank + "</span>"
+                : '<span class="rank-badge">-</span>';
+            var hasPhoto = r.photo_data && r.photo_data.indexOf("data:image/") === 0;
+            var avatarHtml = hasPhoto
+              ? '<img src="' + r.photo_data + '" alt="' + escapeHtml(r.full_name) + '" class="officer-avatar-img" style="cursor:default;" />'
+              : '<div class="officer-avatar-initials">' + escapeHtml(getOfficerInitials(r.full_name)) + "</div>";
+            return [
+              "<tr>",
+              "  <td>" + rankHtml + "</td>",
+              "  <td>" + avatarHtml + "</td>",
+              "  <td><strong>" + escapeHtml(r.full_name) + '</strong><div style="font-size:0.76rem; color:var(--text-soft);">NIP: ' + escapeHtml(r.nip) + "</div></td>",
+              "  <td>" + escapeHtml(r.position) + "</td>",
+              "  <td>" + r.duty_days + " hari</td>",
+              "  <td>" + r.rating_count + " ulasan</td>",
+              "  <td><strong>" + Number(r.avg_score).toFixed(2) + " / 5</strong></td>",
+              "  <td>" + Number(r.satisfaction_pct).toFixed(1) + "%</td>",
+              "  <td><strong>" + Number(r.weighted_score).toFixed(2) + "</strong></td>",
+              '  <td><span class="predicate-pill ' + predicateClass(r.predicate) + '">' + escapeHtml(r.predicate) + "</span></td>",
+              "</tr>"
+            ].join("");
+          })
+          .join("");
+      })
+      .catch(function (err) {
+        bestOfficersTbodyEl.innerHTML =
+          '<tr><td colspan="10" style="text-align:center; padding:20px; color:var(--danger);">' + escapeHtml(err.message) + "</td></tr>";
+      });
+  }
+
+  var btnBestLoad = document.getElementById("btn-best-load");
+  if (btnBestLoad) btnBestLoad.addEventListener("click", loadMonthlyBestOfficers);
+  if (bestMonthInputEl) bestMonthInputEl.addEventListener("change", loadMonthlyBestOfficers);
 
   Store.subscribe(renderState);
   Store.syncFromServer().then(function () {

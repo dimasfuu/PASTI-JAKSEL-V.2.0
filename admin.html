@@ -86,7 +86,9 @@
       <div class="admin-tab-buttons">
         <button type="button" class="admin-tab-btn active" data-tab="officers" id="tab-btn-officers">Petugas</button>
         <button type="button" class="admin-tab-btn" data-tab="schedule" id="tab-btn-schedule">Jadwal &amp; Matrik Piket</button>
+        <button type="button" class="admin-tab-btn" data-tab="wa-reminder" id="tab-btn-wa-reminder">Pengingat WA Piket</button>
         <button type="button" class="admin-tab-btn" data-tab="ratings" id="tab-btn-ratings">Akses Penilaian Layanan</button>
+        <button type="button" class="admin-tab-btn" data-tab="best-officers" id="tab-btn-best-officers">Rekap Petugas Terbaik</button>
         <button type="button" class="admin-tab-btn" data-tab="guestbook" id="tab-btn-guestbook">Database Pengunjung</button>
         <button type="button" class="admin-tab-btn" data-tab="settings" id="tab-btn-settings">Pengaturan Layar &amp; Printer</button>
       </div>
@@ -407,6 +409,177 @@
           </div>
         </div>
       </section>
+    </section>
+
+    <!-- Tab: Pengingat WhatsApp Bisnis Petugas Besok -->
+    <section class="tab-panel" id="tab-wa-reminder">
+      <div class="admin-grid">
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>Pengingat Petugas Bertugas Besok</h2>
+            <span class="wa-sender-pill" id="wa-sender-badge">WA Bisnis: -</span>
+          </div>
+          <div class="panel-body">
+            <div class="db-toolbar" style="margin-bottom: 12px;">
+              <div class="inline-row">
+                <input type="date" id="wa-target-date" class="form-control" style="width: auto;" />
+                <button type="button" class="btn-secondary" id="btn-wa-load-date">Muat Jadwal</button>
+              </div>
+              <button type="button" class="btn-primary btn-compact-primary" id="btn-wa-send-all">Kirim Pengingat ke Semua</button>
+            </div>
+            <div class="form-hint" id="wa-target-date-info" style="margin-bottom: 14px;">Memuat jadwal petugas besok...</div>
+            <div class="wa-officers-list" id="wa-tomorrow-officers-list">
+              <div class="queue-empty">Memuat daftar operator piket...</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>Pengaturan WhatsApp Bisnis BPS Jaksel</h2>
+          </div>
+          <form class="panel-body" id="form-wa-config">
+            <div class="form-group">
+              <label for="wa-business-name">Nama Akun WhatsApp Bisnis</label>
+              <input type="text" id="wa-business-name" class="form-control" placeholder="WhatsApp Bisnis PST BPS Jakarta Selatan" required />
+            </div>
+            <div class="form-group">
+              <label for="wa-business-phone">Nomor WhatsApp Bisnis Jaksel</label>
+              <input type="tel" id="wa-business-phone" class="form-control" placeholder="Contoh: 08119203174" required />
+            </div>
+            <div class="form-group">
+              <label for="wa-provider">Metode / Kanal Pengiriman</label>
+              <select id="wa-provider" class="form-control">
+                <option value="wa_web">WhatsApp Business Web / Aplikasi (Langsung &amp; Gratis)</option>
+                <option value="meta_cloud_api">Meta WhatsApp Business Cloud API (Otomatis Server)</option>
+                <option value="custom_gateway">Gateway WA Bisnis Custom (Fonnte / Wablas / dll.)</option>
+              </select>
+            </div>
+            <div id="wa-api-fields" style="display: none;">
+              <div class="form-group" id="wa-group-phone-id">
+                <label for="wa-phone-number-id">Meta Phone Number ID</label>
+                <input type="text" id="wa-phone-number-id" class="form-control" placeholder="Contoh: 123456789012345" />
+              </div>
+              <div class="form-group" id="wa-group-api-url">
+                <label for="wa-api-url">URL Endpoint Gateway WA Bisnis</label>
+                <input type="url" id="wa-api-url" class="form-control" placeholder="https://api.gateway-wa.id/send" />
+              </div>
+              <div class="form-group">
+                <label for="wa-api-token">Access Token / API Key</label>
+                <input type="password" id="wa-api-token" class="form-control" placeholder="Kosongkan jika tidak ingin mengubah token tersimpan" />
+                <div class="form-hint" id="wa-token-hint" style="margin: 4px 0 0; font-size: 0.76rem;">Belum ada token tersimpan.</div>
+              </div>
+              <div class="inline-row" style="margin-bottom: 14px;">
+                <label class="checkbox-row" style="margin: 0;">
+                  <input type="checkbox" id="wa-auto-enabled" />
+                  <span>Kirim otomatis setiap hari pukul</span>
+                </label>
+                <input type="time" id="wa-auto-time" class="form-control" value="16:00" style="width: 115px; padding: 6px 10px;" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="wa-message-template">Template Pesan Pengingat</label>
+              <textarea id="wa-message-template" class="form-control" rows="7" required></textarea>
+              <div class="form-hint" style="margin: 6px 0 0; font-size: 0.75rem;">
+                Variabel tersedia: <code>{nama_petugas}</code>, <code>{hari_piket}</code>, <code>{tanggal_piket}</code>, <code>{rekan_piket}</code>, <code>{jam_layanan}</code>, <code>{wa_bisnis}</code>, <code>{nama_bisnis}</code>
+              </div>
+            </div>
+            <button type="submit" class="btn-primary" id="btn-save-wa-config" style="width: 100%;">Simpan Konfigurasi WA Bisnis</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2>Riwayat Pengiriman Pengingat WhatsApp</h2>
+          <button type="button" class="btn-compact" id="btn-refresh-wa-logs">Muat Ulang</button>
+        </div>
+        <div class="panel-body">
+          <div class="data-table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Waktu</th>
+                  <th>Tanggal Piket</th>
+                  <th>Petugas Tujuan</th>
+                  <th>WA Tujuan</th>
+                  <th>WA Bisnis Pengirim</th>
+                  <th>Kanal</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="wa-logs-tbody">
+                <tr><td colspan="7" style="text-align:center; padding:18px; color:var(--text-soft);">Belum ada riwayat pengingat dikirim.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab: Rekap Penilaian Petugas / Operator Terbaik Bulanan -->
+    <section class="tab-panel" id="tab-best-officers">
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2 id="best-officers-title">Rekap Penilaian Petugas / Operator Terbaik Bulanan</h2>
+          <div class="inline-row">
+            <input type="month" id="best-month-input" class="form-control" style="width: auto; padding: 7px 10px;" />
+            <button type="button" class="btn-primary btn-compact-primary" id="btn-best-load">Tampilkan Rekap</button>
+            <a href="/api/ratings/monthly-recap.csv" class="btn-compact btn-extend" id="btn-best-export-csv" download>Unduh Rekap CSV</a>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="best-kpi-grid" id="best-kpi-grid">
+            <div class="stat-card">
+              <div class="stat-label">Total Penilaian</div>
+              <div class="stat-value" id="best-kpi-total">0</div>
+            </div>
+            <div class="stat-card green">
+              <div class="stat-label">Rata-rata Kepuasan</div>
+              <div class="stat-value" id="best-kpi-avg">0.00 / 5</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Petugas Dinilai</div>
+              <div class="stat-value" id="best-kpi-rated">0 / 0</div>
+            </div>
+            <div class="stat-card green">
+              <div class="stat-label">Operator Terbaik Bulan Ini</div>
+              <div class="stat-value best-winner-name" id="best-kpi-winner">-</div>
+            </div>
+          </div>
+
+          <h3 class="queue-section-title" style="margin-top: 20px;">Podium Top 3 Petugas / Operator Terbaik</h3>
+          <div class="best-podium-grid" id="best-podium-grid">
+            <div class="queue-empty">Memuat peringkat bulanan...</div>
+          </div>
+
+          <h3 class="queue-section-title" style="margin-top: 22px;">Perbandingan Rata-rata Skor Penilaian</h3>
+          <div id="best-score-bars" style="margin-bottom: 22px;"></div>
+
+          <h3 class="queue-section-title">Tabel Rekap Lengkap Bulanan</h3>
+          <div class="data-table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Peringkat</th>
+                  <th>Foto</th>
+                  <th>Nama Petugas &amp; NIP</th>
+                  <th>Jabatan</th>
+                  <th>Hari Piket</th>
+                  <th>Jumlah Penilaian</th>
+                  <th>Rata-rata Skor</th>
+                  <th>Kepuasan (%)</th>
+                  <th>Indeks Kinerja</th>
+                  <th>Predikat</th>
+                </tr>
+              </thead>
+              <tbody id="best-officers-tbody">
+                <tr><td colspan="10" style="text-align:center; padding:22px; color:var(--text-soft);">Memuat rekap bulanan...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- Tab 4: Database Pengunjung -->
