@@ -86,7 +86,7 @@
       <div class="admin-tab-buttons">
         <button type="button" class="admin-tab-btn active" data-tab="officers" id="tab-btn-officers">Petugas</button>
         <button type="button" class="admin-tab-btn" data-tab="schedule" id="tab-btn-schedule">Jadwal &amp; Matrik Piket</button>
-        <button type="button" class="admin-tab-btn" data-tab="wa-reminder" id="tab-btn-wa-reminder">Pengingat WA Piket</button>
+        <button type="button" class="admin-tab-btn" data-tab="wa-reminder" id="tab-btn-wa-reminder">Automasi WA Chatbot</button>
         <button type="button" class="admin-tab-btn" data-tab="ratings" id="tab-btn-ratings">Akses Penilaian Layanan</button>
         <button type="button" class="admin-tab-btn" data-tab="best-officers" id="tab-btn-best-officers">Rekap Petugas Terbaik</button>
         <button type="button" class="admin-tab-btn" data-tab="guestbook" id="tab-btn-guestbook">Database Pengunjung</button>
@@ -411,12 +411,40 @@
       </section>
     </section>
 
-    <!-- Tab: Pengingat WhatsApp Bisnis Petugas Besok -->
+    <!-- Tab: Automasi WA Chatbot Pengingat & Konfirmasi Piket -->
     <section class="tab-panel" id="tab-wa-reminder">
+      <!-- Automation Hero Strip -->
+      <div class="wa-bot-hero-bar">
+        <div class="wa-bot-hero-left">
+          <div class="inline-row" style="gap: 8px;">
+            <span class="wa-status-pill sent" id="wa-bot-state-pill">Automasi Aktif</span>
+            <span class="info-pill" id="wa-bot-tally-pill">Hadir: 0 &bull; Izin: 0 &bull; Menunggu: 0</span>
+          </div>
+          <div class="wa-webhook-box">
+            <span>Webhook WA Chatbot:</span>
+            <code id="wa-webhook-url-text">http://localhost:8080/api/wa-bot/webhook</code>
+            <button type="button" class="btn-compact" id="btn-copy-webhook" style="padding:4px 9px; font-size:0.74rem;">Salin URL</button>
+          </div>
+        </div>
+        <div class="inline-row">
+          <button type="button" class="btn-primary btn-compact-primary" id="btn-wa-run-auto">Jalankan Automasi H-1 Sekarang</button>
+          <button type="button" class="btn-secondary" id="btn-wa-run-followup" style="padding:8px 13px; font-size:0.82rem;">Follow-up Belum Konfirmasi</button>
+        </div>
+      </div>
+
+      <!-- Absent Alert Banner (shown when any officer replies IZIN) -->
+      <div class="wa-absent-alert" id="wa-absent-alert" style="display: none;">
+        <div>
+          <strong>Peringatan Penggantian Piket!</strong>
+          <div id="wa-absent-alert-text" style="font-size:0.84rem; margin-top:2px;">-</div>
+        </div>
+        <button type="button" class="btn-compact" id="btn-goto-schedule-replace">Buka Jadwal &amp; Ganti Petugas</button>
+      </div>
+
       <div class="admin-grid">
         <div class="panel-card">
           <div class="panel-header">
-            <h2>Pengingat Petugas Bertugas Besok</h2>
+            <h2>Pengingat &amp; Konfirmasi Petugas Bertugas Besok</h2>
             <span class="wa-sender-pill" id="wa-sender-badge">WA Bisnis: -</span>
           </div>
           <div class="panel-body">
@@ -436,7 +464,7 @@
 
         <div class="panel-card">
           <div class="panel-header">
-            <h2>Pengaturan WhatsApp Bisnis BPS Jaksel</h2>
+            <h2>Pengaturan Automasi &amp; WhatsApp Bisnis Jaksel</h2>
           </div>
           <form class="panel-body" id="form-wa-config">
             <div class="form-group">
@@ -469,23 +497,68 @@
                 <input type="password" id="wa-api-token" class="form-control" placeholder="Kosongkan jika tidak ingin mengubah token tersimpan" />
                 <div class="form-hint" id="wa-token-hint" style="margin: 4px 0 0; font-size: 0.76rem;">Belum ada token tersimpan.</div>
               </div>
-              <div class="inline-row" style="margin-bottom: 14px;">
+            </div>
+
+            <div class="wa-auto-schedule-box">
+              <label class="checkbox-row" style="margin-bottom: 8px;">
+                <input type="checkbox" id="wa-chatbot-enabled" checked />
+                <span>Aktifkan WA Chatbot Dua Arah (HADIR / IZIN / JADWAL)</span>
+              </label>
+              <div class="inline-row" style="margin-bottom: 8px; justify-content: space-between;">
                 <label class="checkbox-row" style="margin: 0;">
                   <input type="checkbox" id="wa-auto-enabled" />
-                  <span>Kirim otomatis setiap hari pukul</span>
+                  <span>Automasi Pengingat H-1 pukul</span>
                 </label>
-                <input type="time" id="wa-auto-time" class="form-control" value="16:00" style="width: 115px; padding: 6px 10px;" />
+                <input type="time" id="wa-auto-time" class="form-control" value="16:00" style="width: 112px; padding: 5px 8px;" />
+              </div>
+              <div class="inline-row" style="margin-bottom: 10px; justify-content: space-between;">
+                <label class="checkbox-row" style="margin: 0;">
+                  <input type="checkbox" id="wa-followup-enabled" checked />
+                  <span>Follow-up belum konfirmasi pukul</span>
+                </label>
+                <input type="time" id="wa-followup-time" class="form-control" value="19:00" style="width: 112px; padding: 5px 8px;" />
+              </div>
+              <div class="form-group" style="margin-bottom: 0;">
+                <label for="wa-webhook-token">Webhook Verify Token</label>
+                <input type="text" id="wa-webhook-token" class="form-control" placeholder="pasti-jaksel-wa-bot-2026" />
               </div>
             </div>
-            <div class="form-group">
+
+            <div class="form-group" style="margin-top: 12px;">
               <label for="wa-message-template">Template Pesan Pengingat</label>
-              <textarea id="wa-message-template" class="form-control" rows="7" required></textarea>
+              <textarea id="wa-message-template" class="form-control" rows="6" required></textarea>
               <div class="form-hint" style="margin: 6px 0 0; font-size: 0.75rem;">
                 Variabel tersedia: <code>{nama_petugas}</code>, <code>{hari_piket}</code>, <code>{tanggal_piket}</code>, <code>{rekan_piket}</code>, <code>{jam_layanan}</code>, <code>{wa_bisnis}</code>, <code>{nama_bisnis}</code>
               </div>
             </div>
-            <button type="submit" class="btn-primary" id="btn-save-wa-config" style="width: 100%;">Simpan Konfigurasi WA Bisnis</button>
+            <button type="submit" class="btn-primary" id="btn-save-wa-config" style="width: 100%;">Simpan Konfigurasi WA Chatbot</button>
           </form>
+        </div>
+      </div>
+
+      <!-- Monitor & Simulator Percakapan WA Chatbot -->
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2>Monitor &amp; Simulator Percakapan WA Chatbot (Terhubung Live ke Jadwal Web)</h2>
+          <button type="button" class="btn-compact" id="btn-refresh-wa-chat">Muat Ulang</button>
+        </div>
+        <div class="panel-body">
+          <form class="wa-bot-sim-bar" id="form-wa-bot-sim">
+            <select id="wa-sim-officer" class="form-control" style="max-width: 260px;"></select>
+            <input type="text" id="wa-sim-input" class="form-control" placeholder="Ketik balasan petugas (contoh: HADIR, IZIN Dinas luar, JADWAL)..." style="flex: 1; min-width: 220px;" />
+            <button type="submit" class="btn-primary btn-compact-primary" id="btn-wa-sim-send">Simulasikan Balasan Petugas</button>
+          </form>
+          <div class="inline-row" style="margin: 10px 0 14px; gap: 6px;">
+            <span style="font-size: 0.76rem; font-weight: 800; color: var(--text-soft);">Perintah Cepat:</span>
+            <button type="button" class="wa-bot-chip" data-cmd="HADIR">HADIR</button>
+            <button type="button" class="wa-bot-chip" data-cmd="IZIN Dinas luar mendadak">IZIN Dinas luar</button>
+            <button type="button" class="wa-bot-chip" data-cmd="JADWAL">JADWAL</button>
+            <button type="button" class="wa-bot-chip" data-cmd="HARI INI">HARI INI</button>
+            <button type="button" class="wa-bot-chip" data-cmd="MENU">MENU</button>
+          </div>
+          <div class="wa-chat-feed" id="wa-bot-chat-feed">
+            <div class="queue-empty">Belum ada percakapan chatbot. Klik <strong>Jalankan Automasi H-1 Sekarang</strong> atau simulasikan balasan petugas di atas.</div>
+          </div>
         </div>
       </div>
 

@@ -50,7 +50,7 @@
 
     if (/^(halo|hai|hi|pagi|siang|sore|malam|assalamualaikum)/.test(q)) {
       return (
-        "Halo! Selamat datang di <strong>PASTI JAKSEL</strong> (Pelayanan Anjungan Statistik Terpadu BPS Jakarta Selatan). " +
+        "Halo! Selamat datang di <strong>PASTI JAKSEL</strong> (Pelayanan Anjungan Statistik Terpadu Informatif-BPS Jakarta Selatan). " +
         "Ada yang bisa saya bantu terkait antrian, layanan statistik, buku tamu, atau penilaian?"
       );
     }
@@ -127,6 +127,7 @@
     '  </div>',
     '  <div class="chatbot-messages" id="pasti-chatbot-messages"></div>',
     '  <div class="chatbot-chips" id="pasti-chatbot-chips">',
+    '    <button type="button" class="chatbot-chip" data-q="Jadwal Piket Besok">Jadwal Piket</button>',
     '    <button type="button" class="chatbot-chip" data-q="Jam Operasional">Jam Operasional</button>',
     '    <button type="button" class="chatbot-chip" data-q="Status Antrian Sekarang">Status Antrian</button>',
     '    <button type="button" class="chatbot-chip" data-q="Jenis Layanan">Layanan A, B, C</button>',
@@ -191,6 +192,32 @@
     var clean = String(text || "").trim();
     if (!clean) return;
     appendMessage("user", clean, false);
+    var low = clean.toLowerCase();
+    if (
+      (low.indexOf("jadwal") !== -1 || low.indexOf("piket") !== -1 || low.indexOf("besok") !== -1 || low.indexOf("whatsapp") !== -1) &&
+      typeof fetch === "function" &&
+      window.location &&
+      window.location.protocol !== "file:"
+    ) {
+      fetch("/api/wa-bot/public-schedule")
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          var todayNames = (d.todayOfficers && d.todayOfficers.length) ? d.todayOfficers.join(" &amp; ") : "-";
+          var tomNames = (d.tomorrowOfficers && d.tomorrowOfficers.length) ? d.tomorrowOfficers.join(" &amp; ") : "Belum ditetapkan";
+          var html =
+            "<strong>Jadwal Petugas Piket PST BPS Jakarta Selatan:</strong><br>" +
+            "&bull; Hari ini (" + escapeHtml(d.todayDate) + "): <strong>" + todayNames + "</strong><br>" +
+            "&bull; Besok (" + escapeHtml(d.tomorrowLabel) + "): <strong>" + tomNames + "</strong><br>" +
+            "&bull; Jam layanan besok: " + escapeHtml(d.tomorrowHours) + "<br>" +
+            "&bull; WhatsApp Bisnis resmi: <strong>" + escapeHtml(d.businessPhone) + "</strong><br>" +
+            "<em>Petugas dapat membalas HADIR, IZIN &lt;alasan&gt;, atau JADWAL melalui WA Chatbot resmi.</em>";
+          appendMessage("bot", html, true);
+        })
+        .catch(function () {
+          appendMessage("bot", buildReply(clean), true);
+        });
+      return;
+    }
     var replyHtml = buildReply(clean);
     setTimeout(function () {
       appendMessage("bot", replyHtml, true);

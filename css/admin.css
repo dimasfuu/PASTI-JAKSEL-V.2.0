@@ -803,6 +803,160 @@ body.admin-page {
   flex-wrap: wrap;
 }
 
+.wa-bot-hero-bar {
+  background: linear-gradient(135deg, #f0f9ff 0%, #ecfdf3 100%);
+  border: 1.5px solid var(--blue-border);
+  border-radius: 16px;
+  padding: 14px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  box-shadow: var(--shadow-sm);
+}
+
+.wa-bot-hero-left {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wa-webhook-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.wa-webhook-box code {
+  background: #ffffff;
+  border: 1px solid var(--blue-border);
+  border-radius: 8px;
+  padding: 3px 8px;
+  color: var(--blue-dark);
+  font-size: 0.76rem;
+}
+
+.wa-absent-alert {
+  background: #fffbeb;
+  border: 2px solid #f59e0b;
+  border-radius: 14px;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  color: #92400e;
+}
+
+.wa-confirm-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.73rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.wa-confirm-badge.confirmed {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+}
+
+.wa-confirm-badge.absent {
+  background: #fee2e2;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
+}
+
+.wa-confirm-badge.waiting {
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #7dd3fc;
+}
+
+.wa-auto-schedule-box {
+  background: #f8fcff;
+  border: 1.5px dashed var(--blue-border);
+  border-radius: 12px;
+  padding: 12px 13px;
+}
+
+.wa-bot-sim-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wa-bot-chip {
+  border: 1px solid var(--blue-border);
+  background: #f0f9ff;
+  color: var(--blue-dark);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 0.76rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.wa-bot-chip:hover {
+  background: #e0f2fe;
+  border-color: var(--blue-primary);
+}
+
+.wa-chat-feed {
+  background: #eef6f0;
+  border: 1.5px solid var(--green-border);
+  border-radius: 14px;
+  padding: 14px;
+  min-height: 140px;
+  max-height: 360px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wa-chat-bubble {
+  max-width: 78%;
+  padding: 10px 13px;
+  border-radius: 14px;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
+}
+
+.wa-chat-bubble.in {
+  align-self: flex-start;
+  background: #ffffff;
+  border: 1px solid var(--blue-border);
+  border-top-left-radius: 4px;
+}
+
+.wa-chat-bubble.out {
+  align-self: flex-end;
+  background: #dcfce7;
+  border: 1px solid #86efac;
+  border-top-right-radius: 4px;
+}
+
+.wa-chat-meta {
+  font-size: 0.7rem;
+  font-weight: 800;
+  color: var(--text-soft);
+  margin-bottom: 4px;
+}
+
 /* ==================== Monthly Best Officers Recap Tab ==================== */
 .best-kpi-grid {
   display: grid;

@@ -4,7 +4,7 @@ import asyncio
 import base64
 import calendar
 import csv
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import hashlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -15,6 +15,7 @@ import re
 import socket
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 from urllib.parse import parse_qs, quote, urlparse
@@ -35,9 +36,23 @@ except Exception:
     http_requests = None
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(ROOT_DIR, "data")
+IS_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
+DATA_DIR = (
+    os.environ.get("PASTI_DATA_DIR")
+    or (os.path.join(tempfile.gettempdir(), "pasti_jaksel_data") if IS_VERCEL else os.path.join(ROOT_DIR, "data"))
+)
 DB_PATH = os.path.join(DATA_DIR, "pasti_jaksel.db")
 TTS_CACHE_DIR = os.path.join(DATA_DIR, "tts_cache")
+
+WIB_TZ = timezone(timedelta(hours=7))
+
+
+def now_wib():
+    """Return current naive datetime in Asia/Jakarta (UTC+7 / WIB)."""
+    return datetime.now(WIB_TZ).replace(tzinfo=None)
+
+
+DB_READY = False
 
 AI_TTS_VOICES = [
     {"id": "id-ID-GadisNeural", "label": "Gadis (AI Wanita • Bahasa Indonesia)", "gender": "female"},
@@ -54,14 +69,15 @@ MONTHS_ID = [
 
 DEFAULT_WA_BUSINESS_NAME = "WhatsApp Bisnis PST BPS Jakarta Selatan"
 DEFAULT_WA_BUSINESS_PHONE = "08119203174"
+DEFAULT_WA_VERIFY_TOKEN = "pasti-jaksel-wa-bot-2026"
 DEFAULT_WA_REMINDER_TEMPLATE = (
     "Yth. Bapak/Ibu {nama_petugas},\n\n"
     "Pengingat Jadwal Piket PASTI JAKSEL (Pelayanan Statistik Terpadu BPS Kota Administrasi Jakarta Selatan):\n"
     "- Hari/Tanggal : {hari_piket}, {tanggal_piket}\n"
     "- Rekan Piket  : {rekan_piket}\n"
     "- Jam Layanan  : {jam_layanan}\n\n"
-    "Mohon berkenan hadir tepat waktu di Loket 1 PST BPS Jakarta Selatan. "
-    "Apabila berhalangan, harap segera koordinasi dengan Admin jadwal piket.\n\n"
+    "Mohon berkenan hadir tepat waktu di Loket 1 PST BPS Jakarta Selatan.\n"
+    "Balas *HADIR* untuk konfirmasi kehadiran, *IZIN <alasan>* jika berhalangan, atau *JADWAL* untuk melihat jadwal piket Anda.\n\n"
     "Terima kasih.\n"
     "— {nama_bisnis} ({wa_bisnis})"
 )
@@ -202,7 +218,7 @@ def format_date_id(date_str):
     try:
         dt = datetime.strptime(str(date_str)[:10], "%Y-%m-%d")
     except ValueError:
-        dt = datetime.now() + timedelta(days=1)
+        dt = now_wib() + timedelta(days=1)
     day_name = DAYS_ID[dt.weekday()]
     date_label = f"{dt.day} {MONTHS_ID[dt.month - 1]} {dt.year}"
     if dt.weekday() == 4:
@@ -244,6 +260,10 @@ def serialize_wa_config(cfg):
         "api_token_masked": ("••••" + tok[-4:]) if len(tok) >= 4 else ("••••" if tok else ""),
         "auto_send_enabled": int(cfg.get("auto_send_enabled") or 0),
         "auto_send_time": cfg.get("auto_send_time") or "16:00",
+        "followup_enabled": int(cfg.get("followup_enabled") if cfg.get("followup_enabled") is not None else 1),
+        "followup_time": cfg.get("followup_time") or "19:00",
+        "chatbot_enabled": int(cfg.get("chatbot_enabled") if cfg.get("chatbot_enabled") is not None else 1),
+        "webhook_verify_token": cfg.get("webhook_verify_token") or DEFAULT_WA_VERIFY_TOKEN,
         "message_template": cfg.get("message_template") or DEFAULT_WA_REMINDER_TEMPLATE,
         "updated_at": cfg.get("updated_at") or 0,
     }
@@ -361,6 +381,14 @@ def get_officers_for_reminder_date(conn, date_str, cfg):
             """,
             (date_str, oid),
         ).fetchone()
+        conf_row = conn.execute(
+            """
+            SELECT status, note, source, updated_at
+            FROM duty_confirmations
+            WHERE duty_date = ? AND officer_id = ?
+            """,
+            (date_str, oid),
+        ).fetchone()
         msg = render_wa_message(cfg.get("message_template"), name, date_str, partner, cfg)
         wa_norm = normalize_wa_number(wa)
         items.append(
@@ -376,60 +404,424 @@ def get_officers_for_reminder_date(conn, date_str, cfg):
                 "partner_name": partner,
                 "message_preview": msg,
                 "wa_url": build_wa_me_url(wa_norm, msg),
-                "reminded": bool(last_log and last_log["status"] in ("Terkirim", "Dibuka di WA Bisnis")),
+                "reminded": bool(
+                    last_log and last_log["status"] in ("Terkirim", "Dibuka di WA Bisnis", "Terkirim (Simulasi Bot Web)")
+                ),
                 "last_status": last_log["status"] if last_log else "Belum Diingatkan",
                 "last_channel": last_log["channel"] if last_log else "",
                 "last_sent_at": last_log["created_at"] if last_log else 0,
+                "confirmation_status": conf_row["status"] if conf_row else "Menunggu Konfirmasi",
+                "confirmation_note": (conf_row["note"] or "") if conf_row else "",
+                "confirmation_source": (conf_row["source"] or "") if conf_row else "",
+                "confirmation_updated_at": (conf_row["updated_at"] or 0) if conf_row else 0,
             }
         )
     return items
 
 
-def run_auto_wa_reminder_check(conn):
-    cfg = get_wa_config(conn)
-    if int(cfg.get("auto_send_enabled") or 0) != 1:
-        return
-    if cfg.get("provider") not in ("meta_cloud_api", "custom_gateway"):
-        return
-    if not str(cfg.get("api_token") or "").strip():
-        return
-    send_time = str(cfg.get("auto_send_time") or "16:00").strip()
-    now = datetime.now()
-    if now.strftime("%H:%M") < send_time:
-        return
-    tomorrow_str = (now + timedelta(days=1)).strftime("%Y-%m-%d")
-    officers = get_officers_for_reminder_date(conn, tomorrow_str, cfg)
-    now_ms = int(time.time() * 1000)
-    changed = False
-    for off in officers:
-        already = conn.execute(
-            "SELECT 1 FROM wa_reminder_logs WHERE duty_date = ? AND officer_id = ? AND status = 'Terkirim' LIMIT 1",
-            (tomorrow_str, off["officer_id"]),
+def ensure_wa_config_columns(cur):
+    cols = {row["name"] for row in cur.execute("PRAGMA table_info(wa_reminder_config)").fetchall()}
+    if "webhook_verify_token" not in cols:
+        cur.execute(
+            "ALTER TABLE wa_reminder_config ADD COLUMN webhook_verify_token TEXT NOT NULL DEFAULT 'pasti-jaksel-wa-bot-2026'"
+        )
+    if "followup_enabled" not in cols:
+        cur.execute("ALTER TABLE wa_reminder_config ADD COLUMN followup_enabled INTEGER NOT NULL DEFAULT 1")
+    if "followup_time" not in cols:
+        cur.execute("ALTER TABLE wa_reminder_config ADD COLUMN followup_time TEXT NOT NULL DEFAULT '19:00'")
+    if "chatbot_enabled" not in cols:
+        cur.execute("ALTER TABLE wa_reminder_config ADD COLUMN chatbot_enabled INTEGER NOT NULL DEFAULT 1")
+
+
+def find_officer_by_phone(conn, raw_phone):
+    norm = normalize_wa_number(raw_phone)
+    if not norm:
+        return None
+    rows = conn.execute("SELECT * FROM officers WHERE active = 1 ORDER BY id ASC").fetchall()
+    for r in rows:
+        if normalize_wa_number(r["whatsapp"]) == norm:
+            return officer_to_dict(r)
+    return None
+
+
+def find_next_duty_for_officer(conn, officer_id, preferred_date=""):
+    if not officer_id:
+        return None
+    if preferred_date:
+        row = conn.execute(
+            """
+            SELECT ds.duty_date, ds.officer1_id, ds.officer2_id,
+                   o1.full_name AS o1_name, o2.full_name AS o2_name
+            FROM duty_schedules ds
+            LEFT JOIN officers o1 ON ds.officer1_id = o1.id
+            LEFT JOIN officers o2 ON ds.officer2_id = o2.id
+            WHERE ds.duty_date = ? AND (ds.officer1_id = ? OR ds.officer2_id = ?)
+            """,
+            (preferred_date, officer_id, officer_id),
         ).fetchone()
-        if already:
-            continue
-        ok, detail = dispatch_wa_api_message(cfg, off["whatsapp"], off["message_preview"])
+        if row:
+            return row_to_dict(row)
+    tomorrow_str = (now_wib() + timedelta(days=1)).strftime("%Y-%m-%d")
+    today_str = now_wib().strftime("%Y-%m-%d")
+    for candidate in (tomorrow_str,):
+        row = conn.execute(
+            """
+            SELECT ds.duty_date, ds.officer1_id, ds.officer2_id,
+                   o1.full_name AS o1_name, o2.full_name AS o2_name
+            FROM duty_schedules ds
+            LEFT JOIN officers o1 ON ds.officer1_id = o1.id
+            LEFT JOIN officers o2 ON ds.officer2_id = o2.id
+            WHERE ds.duty_date = ? AND (ds.officer1_id = ? OR ds.officer2_id = ?)
+            """,
+            (candidate, officer_id, officer_id),
+        ).fetchone()
+        if row:
+            return row_to_dict(row)
+    row = conn.execute(
+        """
+        SELECT ds.duty_date, ds.officer1_id, ds.officer2_id,
+               o1.full_name AS o1_name, o2.full_name AS o2_name
+        FROM duty_schedules ds
+        LEFT JOIN officers o1 ON ds.officer1_id = o1.id
+        LEFT JOIN officers o2 ON ds.officer2_id = o2.id
+        WHERE ds.duty_date >= ? AND (ds.officer1_id = ? OR ds.officer2_id = ?)
+        ORDER BY ds.duty_date ASC
+        LIMIT 1
+        """,
+        (today_str, officer_id, officer_id),
+    ).fetchone()
+    return row_to_dict(row) if row else None
+
+
+def extract_webhook_message(payload):
+    """Extract (phone, text, channel) from Meta Cloud API, custom gateway (Fonnte/Wablas), or simulator."""
+    if not isinstance(payload, dict):
+        return "", "", "unknown"
+    # Meta WhatsApp Business Cloud API format
+    if "entry" in payload and isinstance(payload.get("entry"), list):
+        try:
+            change = payload["entry"][0]["changes"][0]["value"]
+            msgs = change.get("messages") or []
+            if msgs:
+                m = msgs[0]
+                phone = str(m.get("from") or "").strip()
+                text = ""
+                if m.get("type") == "text":
+                    text = str((m.get("text") or {}).get("body") or "").strip()
+                elif m.get("type") == "interactive":
+                    inter = m.get("interactive") or {}
+                    text = str(
+                        (inter.get("button_reply") or {}).get("title")
+                        or (inter.get("list_reply") or {}).get("title")
+                        or ""
+                    ).strip()
+                elif m.get("type") == "button":
+                    text = str((m.get("button") or {}).get("text") or "").strip()
+                return phone, text, "meta_webhook"
+        except Exception:
+            pass
+    # Simulator / Fonnte / Wablas / Custom gateway format
+    phone = str(payload.get("sender") or payload.get("phone") or payload.get("from") or "").strip()
+    text = str(payload.get("message") or payload.get("text") or payload.get("body") or "").strip()
+    channel = "simulator" if payload.get("simulate") else "gateway_webhook"
+    return phone, text, channel
+
+
+def process_wa_chatbot_inbound(conn, from_phone, text, channel="webhook", duty_date_hint="", auto_dispatch_reply=True):
+    cfg = get_wa_config(conn)
+    clean_text = str(text or "").strip()
+    low = clean_text.lower()
+    norm_phone = normalize_wa_number(from_phone)
+    now_ms = int(time.time() * 1000)
+
+    officer = find_officer_by_phone(conn, from_phone)
+    off_id = officer["id"] if officer else None
+    off_name = officer["full_name"] if officer else f"Nomor {from_phone}"
+    duty_row = find_next_duty_for_officer(conn, off_id, duty_date_hint) if off_id else None
+    duty_date = duty_row["duty_date"] if duty_row else (duty_date_hint or (now_wib() + timedelta(days=1)).strftime("%Y-%m-%d"))
+
+    # Parse intent
+    intent = "menu"
+    conf_status = ""
+    conf_note = ""
+    reply_text = ""
+
+    if re.match(r"^(hadir|siap|ok|oke|ya|konfirmasi|1)\b", low):
+        intent = "confirm_hadir"
+        if officer and duty_row:
+            partner = duty_row["o2_name"] if duty_row["officer1_id"] == off_id else duty_row["o1_name"]
+            day_name, date_label, hours = format_date_id(duty_date)
+            conf_status = "Terkonfirmasi Hadir"
+            conf_note = "Konfirmasi via WA Chatbot"
+            conn.execute(
+                """
+                INSERT INTO duty_confirmations (duty_date, officer_id, status, note, source, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(duty_date, officer_id) DO UPDATE SET
+                    status = excluded.status,
+                    note = excluded.note,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                (duty_date, off_id, conf_status, conf_note, channel, now_ms),
+            )
+            reply_text = (
+                f"✅ Terima kasih, {off_name}.\n"
+                f"Kehadiran Anda telah *TERKONFIRMASI HADIR* di sistem PASTI JAKSEL:\n"
+                f"- Jadwal: {day_name}, {date_label}\n"
+                f"- Rekan Piket: {partner or 'Belum ditetapkan'}\n"
+                f"- Jam Layanan: {hours}\n\n"
+                f"Sampai jumpa di Loket 1 PST BPS Jakarta Selatan!"
+            )
+        elif officer:
+            reply_text = (
+                f"Halo {off_name}, saat ini belum ada jadwal piket mendatang yang tercatat atas nama Anda. "
+                f"Silakan ketik *JADWAL* atau hubungi Admin."
+            )
+        else:
+            reply_text = "Nomor Anda belum terdaftar sebagai petugas piket PASTI JAKSEL. Silakan hubungi Admin."
+
+    elif re.match(r"^(izin|ijin|berhalangan|ganti|tidak bisa|absen|sakit|2)\b", low):
+        intent = "confirm_izin"
+        reason = re.sub(r"^(izin|ijin|berhalangan|ganti|tidak bisa|absen|sakit|2)\s*[:\-]?\s*", "", clean_text, flags=re.IGNORECASE).strip()
+        if not reason:
+            reason = "Berhalangan hadir - perlu petugas pengganti"
+        if officer and duty_row:
+            day_name, date_label, _ = format_date_id(duty_date)
+            conf_status = "Berhalangan"
+            conf_note = reason
+            conn.execute(
+                """
+                INSERT INTO duty_confirmations (duty_date, officer_id, status, note, source, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(duty_date, officer_id) DO UPDATE SET
+                    status = excluded.status,
+                    note = excluded.note,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                (duty_date, off_id, conf_status, conf_note, channel, now_ms),
+            )
+            reply_text = (
+                f"⚠️ Baik, {off_name}.\n"
+                f"Status piket Anda untuk {day_name}, {date_label} dicatat sebagai *BERHALANGAN*.\n"
+                f"Alasan: {reason}\n\n"
+                f"Notifikasi telah dikirim ke Dashboard Admin PASTI JAKSEL agar segera ditetapkan petugas pengganti. Terima kasih."
+            )
+        else:
+            reply_text = "Nomor Anda belum memiliki jadwal piket mendatang yang aktif untuk diajukan izin."
+
+    elif re.match(r"^(jadwal|piket|besok|3)\b", low):
+        intent = "check_schedule"
+        if officer:
+            today_str = now_wib().strftime("%Y-%m-%d")
+            upcoming = conn.execute(
+                """
+                SELECT ds.duty_date, o1.full_name AS o1_name, o2.full_name AS o2_name,
+                       ds.officer1_id, ds.officer2_id
+                FROM duty_schedules ds
+                LEFT JOIN officers o1 ON ds.officer1_id = o1.id
+                LEFT JOIN officers o2 ON ds.officer2_id = o2.id
+                WHERE ds.duty_date >= ? AND (ds.officer1_id = ? OR ds.officer2_id = ?)
+                ORDER BY ds.duty_date ASC
+                LIMIT 5
+                """,
+                (today_str, off_id, off_id),
+            ).fetchall()
+            if upcoming:
+                lines = [f"📅 *Jadwal Piket Mendatang — {off_name}:*"]
+                for u in upcoming:
+                    dn, dl, _ = format_date_id(u["duty_date"])
+                    partner = u["o2_name"] if u["officer1_id"] == off_id else u["o1_name"]
+                    lines.append(f"• {dn}, {dl} (rekan: {partner or '-'})")
+                lines.append("\nBalas *HADIR* atau *IZIN <alasan>* untuk konfirmasi jadwal terdekat.")
+                reply_text = "\n".join(lines)
+            else:
+                reply_text = f"Halo {off_name}, belum ada jadwal piket mendatang untuk Anda pada sistem PASTI JAKSEL."
+        else:
+            tomorrow_str = (now_wib() + timedelta(days=1)).strftime("%Y-%m-%d")
+            sched = get_schedule_for_date(conn, tomorrow_str)
+            dn, dl, hours = format_date_id(tomorrow_str)
+            names = [n for n in (sched.get("officer1_name"), sched.get("officer2_name")) if n]
+            reply_text = (
+                f"📅 *Petugas Piket Besok ({dn}, {dl}):*\n"
+                f"{' & '.join(names) if names else 'Belum ditetapkan'}\n"
+                f"Jam layanan: {hours}"
+            )
+
+    elif re.match(r"^(hari ini|antrian|status|4)\b", low):
+        intent = "live_status"
+        row_st = conn.execute("SELECT value FROM app_state WHERE key = 'queue_state'").fetchone()
+        st_obj = json.loads(row_st["value"]) if row_st else build_default_state_dict()
+        queue = st_obj.get("queue") or []
+        cur_id = st_obj.get("currentTicketId")
+        cur_code = next((t.get("code") for t in queue if t.get("id") == cur_id), "---")
+        wait_a = sum(1 for t in queue if t.get("status") == "waiting" and t.get("service") == "A")
+        wait_b = sum(1 for t in queue if t.get("status") == "waiting" and t.get("service") == "B")
+        wait_c = sum(1 for t in queue if t.get("status") == "waiting" and t.get("service") == "C")
+        reply_text = (
+            f"📊 *Status Live PASTI JAKSEL Hari Ini:*\n"
+            f"- Petugas: {st_obj.get('officerName') or '-'}\n"
+            f"- Dilayani Loket 1: *{cur_code}*\n"
+            f"- Menunggu: {wait_a + wait_b + wait_c} (A:{wait_a}, B:{wait_b}, C:{wait_c})"
+        )
+
+    else:
+        intent = "menu"
+        reply_text = (
+            "🤖 *Chatbot Pengingat Piket PASTI JAKSEL*\n"
+            "Perintah yang tersedia:\n"
+            "1️⃣ *HADIR* — Konfirmasi siap bertugas\n"
+            "2️⃣ *IZIN <alasan>* — Laporkan berhalangan hadir\n"
+            "3️⃣ *JADWAL* — Lihat jadwal piket Anda\n"
+            "4️⃣ *HARI INI* — Cek status live antrian & petugas"
+        )
+
+    # Save inbound & outbound chat logs
+    conn.execute(
+        """
+        INSERT INTO wa_chatbot_messages (direction, phone, officer_id, officer_name, duty_date, intent, message_text, channel, created_at)
+        VALUES ('in', ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (norm_phone or str(from_phone), off_id, off_name, duty_date, intent, clean_text, channel, now_ms),
+    )
+    conn.execute(
+        """
+        INSERT INTO wa_chatbot_messages (direction, phone, officer_id, officer_name, duty_date, intent, message_text, channel, created_at)
+        VALUES ('out', ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (norm_phone or str(from_phone), off_id, off_name, duty_date, intent, reply_text, channel, now_ms + 1),
+    )
+    conn.commit()
+
+    dispatched = False
+    if (
+        auto_dispatch_reply
+        and channel != "simulator"
+        and cfg.get("provider") in ("meta_cloud_api", "custom_gateway")
+        and str(cfg.get("api_token") or "").strip()
+    ):
+        dispatched, _ = dispatch_wa_api_message(cfg, from_phone, reply_text)
+
+    return {
+        "ok": True,
+        "intent": intent,
+        "officer_id": off_id,
+        "officer_name": off_name,
+        "duty_date": duty_date,
+        "confirmation_status": conf_status,
+        "confirmation_note": conf_note,
+        "reply_text": reply_text,
+        "dispatched": dispatched,
+    }
+
+
+def run_wa_chatbot_automation(conn, force=False, target_date=None, allow_simulate=False, stage="auto"):
+    """Run H-1 main reminder and unconfirmed follow-up stages automatically or on demand."""
+    cfg = get_wa_config(conn)
+    if not force and int(cfg.get("chatbot_enabled") if cfg.get("chatbot_enabled") is not None else 1) != 1:
+        return []
+
+    now = now_wib()
+    hhmm = now.strftime("%H:%M")
+    duty_date = target_date or (now + timedelta(days=1)).strftime("%Y-%m-%d")
+    officers = get_officers_for_reminder_date(conn, duty_date, cfg)
+    if not officers:
+        return []
+
+    is_api_ready = (
+        cfg.get("provider") in ("meta_cloud_api", "custom_gateway")
+        and bool(str(cfg.get("api_token") or "").strip())
+    )
+    if not is_api_ready and not allow_simulate:
+        return []
+
+    auto_time = str(cfg.get("auto_send_time") or "16:00").strip()
+    followup_time = str(cfg.get("followup_time") or "19:00").strip()
+
+    do_h1 = (stage in ("auto", "h1")) and (force or (int(cfg.get("auto_send_enabled") or 0) == 1 and hhmm >= auto_time))
+    do_followup = (stage in ("auto", "followup")) and (force and stage == "followup" or (not force and int(cfg.get("followup_enabled") or 0) == 1 and hhmm >= followup_time))
+
+    results = []
+    now_ms = int(time.time() * 1000)
+    sender_phone = cfg.get("business_phone") or DEFAULT_WA_BUSINESS_PHONE
+    changed = False
+
+    def _send_and_log(off, msg_text, intent_tag, channel_lbl):
+        nonlocal changed
+        if is_api_ready:
+            ok, detail = dispatch_wa_api_message(cfg, off["whatsapp"], msg_text)
+            status_lbl = "Terkirim" if ok else "Gagal"
+        else:
+            ok = True
+            status_lbl = "Terkirim (Simulasi Bot Web)"
+            detail = "Tercatat oleh automasi WA Chatbot (mode WA Web/Simulasi)."
         conn.execute(
             """
             INSERT INTO wa_reminder_logs
             (duty_date, officer_id, officer_name, officer_whatsapp, sender_whatsapp, channel, status, detail, message_text, sent_by, created_at)
-            VALUES (?, ?, ?, ?, ?, 'Otomatis Harian', ?, ?, ?, 'Sistem Otomatis', ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Automasi WA Chatbot', ?)
             """,
-            (
-                tomorrow_str,
-                off["officer_id"],
-                off["full_name"],
-                off["whatsapp"],
-                cfg.get("business_phone") or DEFAULT_WA_BUSINESS_PHONE,
-                "Terkirim" if ok else "Gagal",
-                detail,
-                off["message_preview"],
-                now_ms,
-            ),
+            (duty_date, off["officer_id"], off["full_name"], off["whatsapp"], sender_phone, channel_lbl, status_lbl, detail, msg_text, now_ms),
+        )
+        conn.execute(
+            """
+            INSERT INTO wa_chatbot_messages (direction, phone, officer_id, officer_name, duty_date, intent, message_text, channel, created_at)
+            VALUES ('out', ?, ?, ?, ?, ?, ?, 'wa_automation', ?)
+            """,
+            (off["whatsapp_normalized"] or off["whatsapp"], off["officer_id"], off["full_name"], duty_date, intent_tag, msg_text, now_ms),
         )
         changed = True
+        results.append(
+            {
+                "officer_id": off["officer_id"],
+                "full_name": off["full_name"],
+                "stage": intent_tag,
+                "status": status_lbl,
+                "detail": detail,
+                "ok": ok,
+                "wa_url": build_wa_me_url(off["whatsapp_normalized"], msg_text),
+            }
+        )
+
+    if do_h1:
+        for off in officers:
+            if not force:
+                exists = conn.execute(
+                    "SELECT 1 FROM wa_chatbot_messages WHERE duty_date = ? AND officer_id = ? AND intent = 'auto_reminder_h1' LIMIT 1",
+                    (duty_date, off["officer_id"]),
+                ).fetchone()
+                if exists:
+                    continue
+            _send_and_log(off, off["message_preview"], "auto_reminder_h1", "Automasi WA Chatbot (H-1)")
+
+    if do_followup:
+        dn, dl, _ = format_date_id(duty_date)
+        for off in officers:
+            if off["confirmation_status"] != "Menunggu Konfirmasi":
+                continue
+            if not force:
+                exists_fu = conn.execute(
+                    "SELECT 1 FROM wa_chatbot_messages WHERE duty_date = ? AND officer_id = ? AND intent = 'auto_followup' LIMIT 1",
+                    (duty_date, off["officer_id"]),
+                ).fetchone()
+                if exists_fu:
+                    continue
+            fu_msg = (
+                f"🔔 *Follow-up Pengingat Piket PASTI JAKSEL*\n"
+                f"Yth. {off['full_name']}, kami belum menerima konfirmasi kehadiran piket Anda untuk *{dn}, {dl}*.\n"
+                f"Mohon balas *HADIR* jika siap bertugas atau *IZIN <alasan>* jika berhalangan agar Admin dapat menyiapkan pengganti.\n"
+                f"— {cfg.get('business_name') or DEFAULT_WA_BUSINESS_NAME} ({sender_phone})"
+            )
+            _send_and_log(off, fu_msg, "auto_followup", "Automasi Follow-up WA Bot")
+
     if changed:
         conn.commit()
+    return results
+
+
+def run_auto_wa_reminder_check(conn):
+    run_wa_chatbot_automation(conn, force=False, allow_simulate=False, stage="auto")
 
 
 def compute_monthly_best_officers(conn, month_str):
@@ -438,7 +830,7 @@ def compute_monthly_best_officers(conn, month_str):
         if not (1 <= month_num <= 12):
             raise ValueError()
     except Exception:
-        now = datetime.now()
+        now = now_wib()
         year_num, month_num = now.year, now.month
     clean_month = f"{year_num:04d}-{month_num:02d}"
     month_label = f"{MONTHS_ID[month_num - 1]} {year_num}"
@@ -605,7 +997,7 @@ def compute_monthly_best_officers(conn, month_str):
 
 def get_queue_cycle_key(dt=None):
     """Return daily cycle key switching at 17:00 local time."""
-    now = dt or datetime.now()
+    now = dt or now_wib()
     if now.hour >= 17:
         return now.strftime("%Y-%m-%d") + "_1700"
     prev = now - timedelta(days=1)
@@ -683,7 +1075,7 @@ def officer_to_dict(row):
 
 
 def build_default_state_dict():
-    today_str = datetime.now().strftime("%Y-%m-%d")
+    today_str = now_wib().strftime("%Y-%m-%d")
     return {
         "date": today_str,
         "cycleKey": get_queue_cycle_key(),
@@ -705,7 +1097,7 @@ def build_default_state_dict():
 
 def apply_1700_reset_if_needed(state_obj):
     current_cycle = get_queue_cycle_key()
-    today_str = datetime.now().strftime("%Y-%m-%d")
+    today_str = now_wib().strftime("%Y-%m-%d")
     if not isinstance(state_obj, dict):
         return build_default_state_dict(), True
     if state_obj.get("cycleKey") != current_cycle:
@@ -721,7 +1113,7 @@ def apply_1700_reset_if_needed(state_obj):
 
 def sync_today_officers_to_state(conn):
     """Sync today's 2 duty officers from duty_schedules into app_state.officerName and todayOfficers."""
-    today_str = datetime.now().strftime("%Y-%m-%d")
+    today_str = now_wib().strftime("%Y-%m-%d")
     sched = conn.execute(
         """
         SELECT ds.duty_date,
@@ -804,7 +1196,7 @@ def seed_historical_dummy_data(cur):
         ("Rina Kusuma, M.Stat. & Siti Rahmawati, S.ST.", (3, 1)),
         ("Ahmad Fauzi, S.ST. & Budi Santoso, S.ST.", (4, 2)),
     ]
-    now = datetime.now()
+    now = now_wib()
     now_ms = int(time.time() * 1000)
     for idx, item in enumerate(samples):
         days_ago, code, svc, svc_name, dur, name, gender, age, occ, wa, addr, base_star, comment = item
@@ -1029,8 +1421,42 @@ def init_db():
                     api_token TEXT DEFAULT '',
                     auto_send_enabled INTEGER NOT NULL DEFAULT 0,
                     auto_send_time TEXT NOT NULL DEFAULT '16:00',
+                    followup_enabled INTEGER NOT NULL DEFAULT 1,
+                    followup_time TEXT NOT NULL DEFAULT '19:00',
+                    chatbot_enabled INTEGER NOT NULL DEFAULT 1,
+                    webhook_verify_token TEXT NOT NULL DEFAULT 'pasti-jaksel-wa-bot-2026',
                     message_template TEXT NOT NULL,
                     updated_at INTEGER NOT NULL
+                )
+                """
+            )
+            ensure_wa_config_columns(cur)
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS duty_confirmations (
+                    duty_date TEXT NOT NULL,
+                    officer_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'Menunggu Konfirmasi',
+                    note TEXT DEFAULT '',
+                    source TEXT DEFAULT 'wa_chatbot',
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (duty_date, officer_id)
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS wa_chatbot_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    direction TEXT NOT NULL,
+                    phone TEXT NOT NULL,
+                    officer_id INTEGER,
+                    officer_name TEXT DEFAULT '',
+                    duty_date TEXT DEFAULT '',
+                    intent TEXT DEFAULT '',
+                    message_text TEXT NOT NULL,
+                    channel TEXT DEFAULT 'wa_chatbot',
+                    created_at INTEGER NOT NULL
                 )
                 """
             )
@@ -1085,7 +1511,7 @@ def init_db():
                     )
 
             # Seed today's default 2-officer assignment if missing
-            today_str = datetime.now().strftime("%Y-%m-%d")
+            today_str = now_wib().strftime("%Y-%m-%d")
             if cur.execute("SELECT COUNT(*) AS cnt FROM duty_schedules WHERE duty_date = ?", (today_str,)).fetchone()["cnt"] == 0:
                 off_rows = cur.execute("SELECT id FROM officers ORDER BY id ASC LIMIT 2").fetchall()
                 o1 = off_rows[0]["id"] if len(off_rows) >= 1 else None
@@ -1097,7 +1523,7 @@ def init_db():
                     )
 
             # Seed tomorrow's default 2-officer assignment if missing
-            tomorrow_str = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+            tomorrow_str = (now_wib() + timedelta(days=1)).strftime("%Y-%m-%d")
             if cur.execute("SELECT COUNT(*) AS cnt FROM duty_schedules WHERE duty_date = ?", (tomorrow_str,)).fetchone()["cnt"] == 0:
                 all_off_rows = cur.execute("SELECT id FROM officers WHERE active = 1 ORDER BY id ASC").fetchall()
                 if len(all_off_rows) >= 4:
@@ -1121,6 +1547,13 @@ def init_db():
             conn.commit()
         finally:
             conn.close()
+    global DB_READY
+    DB_READY = True
+
+
+def ensure_db_ready():
+    if not DB_READY or not os.path.exists(DB_PATH):
+        init_db()
 
 
 def check_and_reset_1700_loop():
@@ -1282,17 +1715,49 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
             return
         self.send_json(404, {"error": "Endpoint tidak ditemukan"})
 
+    def get_public_origin(self):
+        proto = (self.headers.get("X-Forwarded-Proto") or ("https" if IS_VERCEL else "http")).split(",")[0].strip()
+        host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or f"{get_lan_ip()}:{SERVER_PORT}").split(",")[0].strip()
+        return f"{proto}://{host}"
+
     def handle_api_get(self, path, query):
+        ensure_db_ready()
         if path == "/api/server-info":
             lan_ip = get_lan_ip()
+            public_origin = self.get_public_origin()
             self.send_json(
                 200,
                 {
+                    "deploymentMode": "vercel" if IS_VERCEL else "local",
                     "lanIp": lan_ip,
                     "port": SERVER_PORT,
-                    "lanUrl": f"http://{lan_ip}:{SERVER_PORT}",
-                    "localUrl": f"http://localhost:{SERVER_PORT}",
+                    "lanUrl": public_origin if IS_VERCEL else f"http://{lan_ip}:{SERVER_PORT}",
+                    "localUrl": public_origin if IS_VERCEL else f"http://localhost:{SERVER_PORT}",
+                    "publicOrigin": public_origin,
                     "cycleKey": get_queue_cycle_key(),
+                },
+            )
+            return
+
+        if path == "/api/cron/wa-reminder":
+            cron_secret = os.environ.get("CRON_SECRET", "").strip()
+            if cron_secret:
+                auth_header = (self.headers.get("Authorization") or "").strip()
+                if auth_header != f"Bearer {cron_secret}":
+                    self.send_json(401, {"ok": False, "error": "Unauthorized cron request."})
+                    return
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    results = run_wa_chatbot_automation(conn, force=False, allow_simulate=False, stage="auto")
+                finally:
+                    conn.close()
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "ranAtWib": now_wib().strftime("%Y-%m-%d %H:%M:%S WIB"),
+                    "results": results,
                 },
             )
             return
@@ -1338,7 +1803,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if path == "/api/dashboard/stats":
-            now = datetime.now()
+            now = now_wib()
             today_str = now.strftime("%Y-%m-%d")
             week_dates = [(now - timedelta(days=d)).strftime("%Y-%m-%d") for d in range(6, -1, -1)]
             day_names = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"]
@@ -1456,7 +1921,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/guestbook":
             q = (query.get("q", [""])[0] or "").strip()
-            today_start_ms = int(datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
+            today_start_ms = int(now_wib().replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
             with DB_LOCK:
                 conn = get_db_connection()
                 try:
@@ -1541,8 +2006,8 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if path == "/api/schedule":
-            month_str = (query.get("month", [""])[0] or datetime.now().strftime("%Y-%m")).strip()
-            today_str = datetime.now().strftime("%Y-%m-%d")
+            month_str = (query.get("month", [""])[0] or now_wib().strftime("%Y-%m")).strip()
+            today_str = now_wib().strftime("%Y-%m-%d")
             with DB_LOCK:
                 conn = get_db_connection()
                 try:
@@ -1579,11 +2044,11 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if path == "/api/schedule/template.xlsx":
-            month_str = (query.get("month", [""])[0] or datetime.now().strftime("%Y-%m")).strip()
+            month_str = (query.get("month", [""])[0] or now_wib().strftime("%Y-%m")).strip()
             try:
                 year_num, month_num = [int(x) for x in month_str.split("-")[:2]]
             except Exception:
-                now = datetime.now()
+                now = now_wib()
                 year_num, month_num = now.year, now.month
                 month_str = f"{year_num:04d}-{month_num:02d}"
 
@@ -1795,8 +2260,114 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
             )
             return
 
+        if path == "/api/wa-bot/webhook":
+            mode = (query.get("hub.mode", [""])[0] or "").strip()
+            token = (query.get("hub.verify_token", [""])[0] or "").strip()
+            challenge = (query.get("hub.challenge", [""])[0] or "").strip()
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    cfg = get_wa_config(conn)
+                    expected = str(cfg.get("webhook_verify_token") or DEFAULT_WA_VERIFY_TOKEN).strip()
+                finally:
+                    conn.close()
+            if mode == "subscribe" and token and token == expected:
+                body = challenge.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_json(403, {"error": "Webhook verify token tidak cocok."})
+            return
+
+        if path == "/api/wa-bot/status":
+            tomorrow_default = (now_wib() + timedelta(days=1)).strftime("%Y-%m-%d")
+            date_str = (query.get("date", [tomorrow_default])[0] or tomorrow_default).strip()[:10]
+            try:
+                datetime.strptime(date_str, "%Y-%m-%d")
+            except ValueError:
+                date_str = tomorrow_default
+            day_name, date_label, hours = format_date_id(date_str)
+            webhook_url = f"{self.get_public_origin()}/api/wa-bot/webhook"
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    cfg = get_wa_config(conn)
+                    officers = get_officers_for_reminder_date(conn, date_str, cfg)
+                    msgs = conn.execute(
+                        "SELECT * FROM wa_chatbot_messages ORDER BY id DESC LIMIT 40"
+                    ).fetchall()
+                    confirmed = sum(1 for o in officers if o["confirmation_status"] == "Terkonfirmasi Hadir")
+                    absent = sum(1 for o in officers if o["confirmation_status"] == "Berhalangan")
+                    pending = max(0, len(officers) - confirmed - absent)
+                    absent_alerts = [
+                        {
+                            "officer_id": o["officer_id"],
+                            "full_name": o["full_name"],
+                            "duty_date": date_str,
+                            "note": o["confirmation_note"],
+                        }
+                        for o in officers
+                        if o["confirmation_status"] == "Berhalangan"
+                    ]
+                    self.send_json(
+                        200,
+                        {
+                            "config": serialize_wa_config(cfg),
+                            "webhookUrl": webhook_url,
+                            "targetDate": date_str,
+                            "targetDayName": day_name,
+                            "targetDateFormatted": date_label,
+                            "serviceHours": hours,
+                            "summary": {
+                                "total": len(officers),
+                                "confirmed": confirmed,
+                                "absent": absent,
+                                "pending": pending,
+                            },
+                            "absentAlerts": absent_alerts,
+                            "officers": officers,
+                            "messages": list(reversed([row_to_dict(m) for m in msgs])),
+                        },
+                    )
+                finally:
+                    conn.close()
+            return
+
+        if path == "/api/wa-bot/public-schedule":
+            today_str = now_wib().strftime("%Y-%m-%d")
+            tomorrow_str = (now_wib() + timedelta(days=1)).strftime("%Y-%m-%d")
+            t_day, t_label, t_hours = format_date_id(tomorrow_str)
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    cfg = get_wa_config(conn)
+                    today_s = get_schedule_for_date(conn, today_str)
+                    tom_s = get_schedule_for_date(conn, tomorrow_str)
+                    st_row = conn.execute("SELECT value FROM app_state WHERE key = 'queue_state'").fetchone()
+                    st_obj = json.loads(st_row["value"]) if st_row else build_default_state_dict()
+                    self.send_json(
+                        200,
+                        {
+                            "businessName": cfg.get("business_name") or DEFAULT_WA_BUSINESS_NAME,
+                            "businessPhone": cfg.get("business_phone") or DEFAULT_WA_BUSINESS_PHONE,
+                            "todayDate": today_str,
+                            "todayOfficers": [n for n in (today_s.get("officer1_name"), today_s.get("officer2_name")) if n],
+                            "tomorrowDate": tomorrow_str,
+                            "tomorrowLabel": f"{t_day}, {t_label}",
+                            "tomorrowHours": t_hours,
+                            "tomorrowOfficers": [n for n in (tom_s.get("officer1_name"), tom_s.get("officer2_name")) if n],
+                            "loketName": st_obj.get("loketName") or "LOKET 1",
+                        },
+                    )
+                finally:
+                    conn.close()
+            return
+
         if path == "/api/wa-reminders":
-            tomorrow_default = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+            tomorrow_default = (now_wib() + timedelta(days=1)).strftime("%Y-%m-%d")
             date_str = (query.get("date", [tomorrow_default])[0] or tomorrow_default).strip()[:10]
             try:
                 datetime.strptime(date_str, "%Y-%m-%d")
@@ -1828,7 +2399,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if path == "/api/ratings/monthly-recap":
-            month_str = (query.get("month", [""])[0] or datetime.now().strftime("%Y-%m")).strip()
+            month_str = (query.get("month", [""])[0] or now_wib().strftime("%Y-%m")).strip()
             with DB_LOCK:
                 conn = get_db_connection()
                 try:
@@ -1839,7 +2410,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if path == "/api/ratings/monthly-recap.csv":
-            month_str = (query.get("month", [""])[0] or datetime.now().strftime("%Y-%m")).strip()
+            month_str = (query.get("month", [""])[0] or now_wib().strftime("%Y-%m")).strip()
             with DB_LOCK:
                 conn = get_db_connection()
                 try:
@@ -1894,6 +2465,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
         self.send_json(404, {"error": "API endpoint tidak ditemukan"})
 
     def handle_api_post(self, path):
+        ensure_db_ready()
         try:
             data = self.read_json_body()
         except ValueError:
@@ -2023,7 +2595,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                 self.send_json(400, {"error": "Slot petugas (1/2), petugas pengganti, dan alasan penggantian wajib diisi."})
                 return
             rep_id = int(rep_id_raw)
-            today_str = datetime.now().strftime("%Y-%m-%d")
+            today_str = now_wib().strftime("%Y-%m-%d")
             now_ms = int(time.time() * 1000)
 
             with DB_LOCK:
@@ -2229,8 +2801,51 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                     conn.close()
             return
 
+        if path == "/api/wa-bot/webhook":
+            phone, text, channel = extract_webhook_message(data)
+            duty_hint = str(data.get("duty_date") or "").strip()[:10]
+            if not phone or not text:
+                self.send_json(200, {"ok": True, "ignored": True, "reason": "Tidak ada pesan teks masuk."})
+                return
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    res = process_wa_chatbot_inbound(
+                        conn,
+                        phone,
+                        text,
+                        channel=channel,
+                        duty_date_hint=duty_hint,
+                        auto_dispatch_reply=(channel != "simulator"),
+                    )
+                finally:
+                    conn.close()
+            self.send_json(200, res)
+            return
+
+        if path == "/api/wa-bot/run-automation":
+            tomorrow_default = (now_wib() + timedelta(days=1)).strftime("%Y-%m-%d")
+            duty_date = str(data.get("duty_date") or tomorrow_default).strip()[:10]
+            stage = str(data.get("stage") or "h1").strip().lower()
+            if stage not in ("auto", "h1", "followup"):
+                stage = "h1"
+            with DB_LOCK:
+                conn = get_db_connection()
+                try:
+                    results = run_wa_chatbot_automation(
+                        conn,
+                        force=True,
+                        target_date=duty_date,
+                        allow_simulate=True,
+                        stage=stage,
+                    )
+                finally:
+                    conn.close()
+            self.send_json(200, {"ok": True, "duty_date": duty_date, "stage": stage, "results": results})
+            return
+
         if path == "/api/wa-reminders/send":
-            tomorrow_default = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+            tomorrow_default = (now_wib() + timedelta(days=1)).strftime("%Y-%m-%d")
             duty_date = str(data.get("duty_date") or tomorrow_default).strip()[:10]
             try:
                 datetime.strptime(duty_date, "%Y-%m-%d")
@@ -2339,6 +2954,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
         self.send_json(404, {"error": "API endpoint tidak ditemukan"})
 
     def handle_api_put(self, path):
+        ensure_db_ready()
         try:
             data = self.read_json_body()
         except ValueError:
@@ -2452,7 +3068,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                         """,
                         (date_str, o1, o2, now_ms),
                     )
-                    if date_str == datetime.now().strftime("%Y-%m-%d"):
+                    if date_str == now_wib().strftime("%Y-%m-%d"):
                         sync_today_officers_to_state(conn)
                     conn.commit()
                     sched = get_schedule_for_date(conn, date_str)
@@ -2515,13 +3131,19 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                     auto_time = str(data.get("auto_send_time", existing["auto_send_time"])).strip() or "16:00"
                     if not re.match(r"^\d{2}:\d{2}$", auto_time):
                         auto_time = "16:00"
+                    followup_enabled = 1 if data.get("followup_enabled", existing.get("followup_enabled", 1)) else 0
+                    followup_time = str(data.get("followup_time", existing.get("followup_time") or "19:00")).strip() or "19:00"
+                    if not re.match(r"^\d{2}:\d{2}$", followup_time):
+                        followup_time = "19:00"
+                    chatbot_enabled = 1 if data.get("chatbot_enabled", existing.get("chatbot_enabled", 1)) else 0
+                    verify_token = str(data.get("webhook_verify_token", existing.get("webhook_verify_token") or DEFAULT_WA_VERIFY_TOKEN)).strip() or DEFAULT_WA_VERIFY_TOKEN
                     msg_tpl = str(data.get("message_template", existing["message_template"])).strip() or DEFAULT_WA_REMINDER_TEMPLATE
 
                     conn.execute(
                         """
                         INSERT INTO wa_reminder_config
-                        (id, business_name, business_phone, provider, api_url, phone_number_id, api_token, auto_send_enabled, auto_send_time, message_template, updated_at)
-                        VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (id, business_name, business_phone, provider, api_url, phone_number_id, api_token, auto_send_enabled, auto_send_time, followup_enabled, followup_time, chatbot_enabled, webhook_verify_token, message_template, updated_at)
+                        VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(id) DO UPDATE SET
                             business_name = excluded.business_name,
                             business_phone = excluded.business_phone,
@@ -2531,10 +3153,14 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
                             api_token = excluded.api_token,
                             auto_send_enabled = excluded.auto_send_enabled,
                             auto_send_time = excluded.auto_send_time,
+                            followup_enabled = excluded.followup_enabled,
+                            followup_time = excluded.followup_time,
+                            chatbot_enabled = excluded.chatbot_enabled,
+                            webhook_verify_token = excluded.webhook_verify_token,
                             message_template = excluded.message_template,
                             updated_at = excluded.updated_at
                         """,
-                        (b_name, b_phone, provider, api_url, phone_number_id, api_token, auto_enabled, auto_time, msg_tpl, now_ms),
+                        (b_name, b_phone, provider, api_url, phone_number_id, api_token, auto_enabled, auto_time, followup_enabled, followup_time, chatbot_enabled, verify_token, msg_tpl, now_ms),
                     )
                     conn.commit()
                     updated = get_wa_config(conn)
@@ -2546,6 +3172,7 @@ class KioskRequestHandler(SimpleHTTPRequestHandler):
         self.send_json(404, {"error": "API endpoint tidak ditemukan"})
 
     def handle_api_delete(self, path):
+        ensure_db_ready()
         if path.startswith("/api/guestbook/"):
             id_str = path.rsplit("/", 1)[-1]
             if not id_str.isdigit():

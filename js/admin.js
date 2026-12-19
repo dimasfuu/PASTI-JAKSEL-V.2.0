@@ -1106,7 +1106,17 @@
     }
   });
 
-  // ==================== Pengingat WA Bisnis Petugas Besok ====================
+  // ==================== Automasi WA Chatbot Pengingat & Konfirmasi Piket ====================
+  var waBotStatePillEl = document.getElementById("wa-bot-state-pill");
+  var waBotTallyPillEl = document.getElementById("wa-bot-tally-pill");
+  var waWebhookUrlTextEl = document.getElementById("wa-webhook-url-text");
+  var btnCopyWebhookEl = document.getElementById("btn-copy-webhook");
+  var btnWaRunAutoEl = document.getElementById("btn-wa-run-auto");
+  var btnWaRunFollowupEl = document.getElementById("btn-wa-run-followup");
+  var waAbsentAlertEl = document.getElementById("wa-absent-alert");
+  var waAbsentAlertTextEl = document.getElementById("wa-absent-alert-text");
+  var btnGotoScheduleReplaceEl = document.getElementById("btn-goto-schedule-replace");
+
   var waSenderBadgeEl = document.getElementById("wa-sender-badge");
   var waTargetDateEl = document.getElementById("wa-target-date");
   var waTargetDateInfoEl = document.getElementById("wa-target-date-info");
@@ -1122,14 +1132,25 @@
   var waApiUrlEl = document.getElementById("wa-api-url");
   var waApiTokenEl = document.getElementById("wa-api-token");
   var waTokenHintEl = document.getElementById("wa-token-hint");
+  var waChatbotEnabledEl = document.getElementById("wa-chatbot-enabled");
   var waAutoEnabledEl = document.getElementById("wa-auto-enabled");
   var waAutoTimeEl = document.getElementById("wa-auto-time");
+  var waFollowupEnabledEl = document.getElementById("wa-followup-enabled");
+  var waFollowupTimeEl = document.getElementById("wa-followup-time");
+  var waWebhookTokenEl = document.getElementById("wa-webhook-token");
   var waMessageTemplateEl = document.getElementById("wa-message-template");
   var formWaConfigEl = document.getElementById("form-wa-config");
+
+  var formWaBotSimEl = document.getElementById("form-wa-bot-sim");
+  var waSimOfficerEl = document.getElementById("wa-sim-officer");
+  var waSimInputEl = document.getElementById("wa-sim-input");
+  var waBotChatFeedEl = document.getElementById("wa-bot-chat-feed");
+  var btnRefreshWaChatEl = document.getElementById("btn-refresh-wa-chat");
 
   var waLastLoadedDate = "";
   var waLastConfig = null;
   var waLastOfficers = [];
+  var waLastWebhookUrl = "";
 
   function toggleWaApiFields() {
     if (!waProviderEl || !waApiFieldsEl) return;
@@ -1166,6 +1187,51 @@
     return (sess && (sess.full_name || sess.username)) || "Admin";
   }
 
+  function confirmationBadgeClass(status) {
+    if (status === "Terkonfirmasi Hadir") return "wa-confirm-badge confirmed";
+    if (status === "Berhalangan") return "wa-confirm-badge absent";
+    return "wa-confirm-badge waiting";
+  }
+
+  function renderWaChatFeed(messages) {
+    if (!waBotChatFeedEl) return;
+    if (!messages || messages.length === 0) {
+      waBotChatFeedEl.innerHTML =
+        '<div class="queue-empty">Belum ada percakapan chatbot. Klik <strong>Jalankan Automasi H-1 Sekarang</strong> atau simulasikan balasan petugas di atas.</div>';
+      return;
+    }
+    waBotChatFeedEl.innerHTML = messages
+      .map(function (m) {
+        var dirCls = m.direction === "in" ? "in" : "out";
+        var senderLbl = m.direction === "in" ? (m.officer_name || m.phone) : "WA Chatbot PASTI JAKSEL";
+        var intentTag = m.intent ? " • " + m.intent : "";
+        return [
+          '<div class="wa-chat-bubble ' + dirCls + '">',
+          '  <div class="wa-chat-meta">' + escapeHtml(senderLbl) + " &bull; " + escapeHtml(formatDateTimeShort(m.created_at)) + escapeHtml(intentTag) + "</div>",
+          "  <div>" + escapeHtml(m.message_text) + "</div>",
+          "</div>"
+        ].join("");
+      })
+      .join("");
+    waBotChatFeedEl.scrollTop = waBotChatFeedEl.scrollHeight;
+  }
+
+  function renderWaSimOfficerSelect(officers) {
+    if (!waSimOfficerEl) return;
+    var prev = waSimOfficerEl.value;
+    var list = officers && officers.length ? officers : officersCache;
+    waSimOfficerEl.innerHTML = list
+      .map(function (o) {
+        var val = o.whatsapp || "";
+        return '<option value="' + escapeHtml(val) + '">' + escapeHtml(o.full_name) + " (" + escapeHtml(val) + ")</option>";
+      })
+      .join("");
+    if (prev) {
+      var match = Array.prototype.some.call(waSimOfficerEl.options, function (opt) { return opt.value === prev; });
+      if (match) waSimOfficerEl.value = prev;
+    }
+  }
+
   function renderWaLogs(logs) {
     if (!waLogsTbodyEl) return;
     if (!logs || logs.length === 0) {
@@ -1194,23 +1260,62 @@
   function loadWaReminders(dateOverride) {
     if (!hasAdminAccess() || !waTomorrowListEl) return;
     var reqDate = dateOverride !== undefined ? dateOverride : (waTargetDateEl ? waTargetDateEl.value : "");
-    API.getWaReminders(reqDate)
-      .then(function (data) {
-        var cfg = data.config || {};
-        waLastConfig = cfg;
-        waLastLoadedDate = data.targetDate || "";
-        waLastOfficers = data.officers || [];
+    Promise.all([API.getWaReminders(reqDate), API.getWaBotStatus(reqDate)])
+      .then(function (pair) {
+        var data = pair[0] || {};
+        var bot = pair[1] || {};
+        var cfg = bot.config || data.config || {};
+        var summary = bot.summary || { total: 0, confirmed: 0, absent: 0, pending: 0 };
 
-        if (waTargetDateEl && data.targetDate) waTargetDateEl.value = data.targetDate;
+        waLastConfig = cfg;
+        waLastLoadedDate = bot.targetDate || data.targetDate || "";
+        waLastOfficers = bot.officers || data.officers || [];
+        waLastWebhookUrl = bot.webhookUrl || "";
+
+        if (waWebhookUrlTextEl && waLastWebhookUrl) {
+          waWebhookUrlTextEl.textContent = waLastWebhookUrl;
+        }
+        if (waBotStatePillEl) {
+          var isOn = Boolean(cfg.chatbot_enabled);
+          waBotStatePillEl.textContent = isOn ? "Automasi Chatbot Aktif" : "Chatbot Nonaktif";
+          waBotStatePillEl.className = isOn ? "wa-status-pill sent" : "wa-status-pill pending";
+        }
+        if (waBotTallyPillEl) {
+          waBotTallyPillEl.textContent =
+            "Hadir: " + summary.confirmed + " • Izin: " + summary.absent + " • Menunggu: " + summary.pending;
+        }
+        if (waAbsentAlertEl && waAbsentAlertTextEl) {
+          var alerts = bot.absentAlerts || [];
+          if (alerts.length > 0) {
+            waAbsentAlertEl.style.display = "flex";
+            waAbsentAlertTextEl.innerHTML = alerts
+              .map(function (a) {
+                return (
+                  "<strong>" +
+                  escapeHtml(a.full_name) +
+                  "</strong> melaporkan berhalangan pada " +
+                  escapeHtml(a.duty_date) +
+                  " (Alasan: " +
+                  escapeHtml(a.note || "-") +
+                  ")."
+                );
+              })
+              .join("<br>");
+          } else {
+            waAbsentAlertEl.style.display = "none";
+          }
+        }
+
+        if (waTargetDateEl && waLastLoadedDate) waTargetDateEl.value = waLastLoadedDate;
         if (waSenderBadgeEl) {
           waSenderBadgeEl.textContent = "WA Bisnis: " + (cfg.business_phone || "-");
         }
         if (waTargetDateInfoEl) {
           waTargetDateInfoEl.innerHTML =
             "Jadwal piket: <strong>" +
-            escapeHtml(data.targetDayName + ", " + data.targetDateFormatted) +
+            escapeHtml((data.targetDayName || bot.targetDayName) + ", " + (data.targetDateFormatted || bot.targetDateFormatted)) +
             "</strong> &bull; Jam layanan: " +
-            escapeHtml(data.serviceHours || "-");
+            escapeHtml(data.serviceHours || bot.serviceHours || "-");
         }
 
         if (waBusinessNameEl) waBusinessNameEl.value = cfg.business_name || "";
@@ -1224,15 +1329,22 @@
             ? "Token tersimpan: " + (cfg.api_token_masked || "••••") + " (kosongkan jika tidak diganti)."
             : "Belum ada token API tersimpan.";
         }
+        if (waChatbotEnabledEl) waChatbotEnabledEl.checked = cfg.chatbot_enabled !== 0;
         if (waAutoEnabledEl) waAutoEnabledEl.checked = Boolean(cfg.auto_send_enabled);
         if (waAutoTimeEl) waAutoTimeEl.value = cfg.auto_send_time || "16:00";
+        if (waFollowupEnabledEl) waFollowupEnabledEl.checked = cfg.followup_enabled !== 0;
+        if (waFollowupTimeEl) waFollowupTimeEl.value = cfg.followup_time || "19:00";
+        if (waWebhookTokenEl) waWebhookTokenEl.value = cfg.webhook_verify_token || "";
         if (waMessageTemplateEl) waMessageTemplateEl.value = cfg.message_template || "";
         toggleWaApiFields();
+
+        renderWaSimOfficerSelect(waLastOfficers);
+        renderWaChatFeed(bot.messages || []);
 
         if (waLastOfficers.length === 0) {
           waTomorrowListEl.innerHTML =
             '<div class="queue-empty">Belum ada petugas piket yang dijadwalkan pada tanggal <strong>' +
-            escapeHtml(data.targetDate) +
+            escapeHtml(waLastLoadedDate) +
             "</strong>. Atur jadwal di tab <strong>Jadwal &amp; Matrik Piket</strong>.</div>";
         } else {
           var isApiMode = cfg.provider === "meta_cloud_api" || cfg.provider === "custom_gateway";
@@ -1243,6 +1355,12 @@
                 ? '<img src="' + off.photo_data + '" alt="' + escapeHtml(off.full_name) + '" class="officer-avatar-img" style="cursor:default;" />'
                 : '<div class="officer-avatar-initials">' + escapeHtml(getOfficerInitials(off.full_name)) + "</div>";
               var pillCls = off.reminded ? "wa-status-pill sent" : "wa-status-pill pending";
+              var confStatus = off.confirmation_status || "Menunggu Konfirmasi";
+              var confCls = confirmationBadgeClass(confStatus);
+              var noteHtml =
+                confStatus === "Berhalangan" && off.confirmation_note
+                  ? '<div style="font-size:0.78rem; color:#991b1b; font-weight:700;">Alasan izin: ' + escapeHtml(off.confirmation_note) + "</div>"
+                  : "";
               return [
                 '<div class="wa-officer-card" data-oid="' + off.officer_id + '">',
                 '  <div class="wa-officer-head">',
@@ -1253,8 +1371,12 @@
                 '        <div class="wa-officer-meta">' + escapeHtml(off.position) + " &bull; WA: <strong>" + escapeHtml(off.whatsapp) + "</strong></div>",
                 "      </div>",
                 "    </div>",
-                '    <span class="' + pillCls + '">' + escapeHtml(off.last_status) + "</span>",
+                '    <div class="inline-row" style="gap:6px;">',
+                '      <span class="' + confCls + '">' + escapeHtml(confStatus) + "</span>",
+                '      <span class="' + pillCls + '">' + escapeHtml(off.last_status) + "</span>",
+                "    </div>",
                 "  </div>",
+                "  " + noteHtml,
                 '  <pre class="wa-msg-preview">' + escapeHtml(off.message_preview) + "</pre>",
                 '  <div class="wa-actions-row">',
                 '    <button type="button" class="btn-primary btn-compact-primary btn-wa-open" data-oid="' + off.officer_id + '">Kirim via WA Bisnis</button>',
@@ -1329,6 +1451,83 @@
       });
   }
 
+  if (btnCopyWebhookEl) {
+    btnCopyWebhookEl.addEventListener("click", function () {
+      if (!waLastWebhookUrl) return;
+      copyTextToClipboard(waLastWebhookUrl).then(function () {
+        showToast("URL Webhook WA Chatbot berhasil disalin.");
+      });
+    });
+  }
+  if (btnWaRunAutoEl) {
+    btnWaRunAutoEl.addEventListener("click", function () {
+      API.runWaBotAutomation({ duty_date: waLastLoadedDate, stage: "h1" })
+        .then(function (res) {
+          var cnt = (res.results || []).length;
+          showToast("Automasi WA Chatbot H-1 dijalankan untuk " + cnt + " petugas piket.");
+          loadWaReminders(waLastLoadedDate);
+        })
+        .catch(function (err) { showToast(err.message); });
+    });
+  }
+  if (btnWaRunFollowupEl) {
+    btnWaRunFollowupEl.addEventListener("click", function () {
+      API.runWaBotAutomation({ duty_date: waLastLoadedDate, stage: "followup" })
+        .then(function (res) {
+          var cnt = (res.results || []).length;
+          showToast(
+            cnt > 0
+              ? "Follow-up otomatis dikirim ke " + cnt + " petugas yang belum konfirmasi."
+              : "Seluruh petugas terjadwal sudah melakukan konfirmasi."
+          );
+          loadWaReminders(waLastLoadedDate);
+        })
+        .catch(function (err) { showToast(err.message); });
+    });
+  }
+  if (btnGotoScheduleReplaceEl) {
+    btnGotoScheduleReplaceEl.addEventListener("click", function () {
+      var schedTabBtn = document.getElementById("tab-btn-schedule");
+      if (schedTabBtn) schedTabBtn.click();
+    });
+  }
+  if (btnRefreshWaChatEl) {
+    btnRefreshWaChatEl.addEventListener("click", function () {
+      loadWaReminders(waLastLoadedDate);
+    });
+  }
+  function submitWaBotSimulation(msgText) {
+    var phone = waSimOfficerEl ? waSimOfficerEl.value : "";
+    var clean = String(msgText || "").trim();
+    if (!phone || !clean) {
+      showToast("Pilih petugas dan masukkan teks balasan simulasi.");
+      return;
+    }
+    API.sendWaBotWebhookSim({
+      phone: phone,
+      message: clean,
+      duty_date: waLastLoadedDate,
+      simulate: true
+    })
+      .then(function (res) {
+        if (waSimInputEl) waSimInputEl.value = "";
+        showToast("Balasan diproses WA Chatbot (" + (res.intent || "ok") + ").");
+        loadWaReminders(waLastLoadedDate);
+      })
+      .catch(function (err) { showToast(err.message); });
+  }
+  if (formWaBotSimEl) {
+    formWaBotSimEl.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      submitWaBotSimulation(waSimInputEl ? waSimInputEl.value : "");
+    });
+  }
+  Array.prototype.forEach.call(document.querySelectorAll(".wa-bot-chip"), function (chip) {
+    chip.addEventListener("click", function () {
+      submitWaBotSimulation(chip.getAttribute("data-cmd") || chip.textContent);
+    });
+  });
+
   var btnWaLoadDate = document.getElementById("btn-wa-load-date");
   if (btnWaLoadDate) {
     btnWaLoadDate.addEventListener("click", function () {
@@ -1384,8 +1583,12 @@
         phone_number_id: waPhoneNumberIdEl.value.trim(),
         api_url: waApiUrlEl.value.trim(),
         api_token: waApiTokenEl.value.trim(),
+        chatbot_enabled: waChatbotEnabledEl && waChatbotEnabledEl.checked ? 1 : 0,
         auto_send_enabled: waAutoEnabledEl.checked ? 1 : 0,
         auto_send_time: waAutoTimeEl.value || "16:00",
+        followup_enabled: waFollowupEnabledEl && waFollowupEnabledEl.checked ? 1 : 0,
+        followup_time: (waFollowupTimeEl && waFollowupTimeEl.value) || "19:00",
+        webhook_verify_token: (waWebhookTokenEl && waWebhookTokenEl.value.trim()) || "pasti-jaksel-wa-bot-2026",
         message_template: waMessageTemplateEl.value.trim()
       };
       API.saveWaReminderConfig(payload)

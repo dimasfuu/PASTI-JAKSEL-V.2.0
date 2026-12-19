@@ -1,4 +1,4 @@
-# PASTI JAKSEL — Pelayanan Anjungan Statistik Terpadu BPS Jakarta Selatan
+# PASTI JAKSEL-PELAYANAN ANJUNGAN STATISTIK TERPADU INFORMATIF-BPS JAKARTA SELATAN
 
 Sistem antrian pengunjung KIOSK berbasis web (HTML5, CSS3, Vanilla JS, Python 3 + SQLite) untuk Pelayanan Statistik Terpadu (PST) **BPS Kota Administrasi Jakarta Selatan**. Dirancang agar berjalan ringan, responsif, mendukung mode offline pada aset utama (grafik, tanda tangan, QR code), dan dilengkapi panggilan suara berbasis AI berbahasa Indonesia.
 
@@ -37,7 +37,7 @@ Akses aplikasi melalui browser:
 | `penilaian.html` | Form penilaian layanan 1–5 bintang berdasarkan indikator aktif dari menu Admin; otomatis kembali ke `visitor.html`. |
 | `login.html` | Halaman login terdedikasi (tanpa modal) yang langsung mengarahkan sesuai role (`operator.html` / `admin.html`). |
 | `operator.html` | **Dashboard** (KPI, grafik kunjungan harian, **Line Chart** tren 1 minggu, grafik keperluan/JK/pekerjaan/usia + **Unduh CSV** per grafik), **Antrian & Pelayanan** (wajib isi biodata pada siklus 17.00 berjalan sebelum dipanggil + panggilan suara AI Bahasa Indonesia `id-ID-GadisNeural` / `id-ID-ArdiNeural`), **Penilaian Layanan** (filter tanggal, pencarian, jumlah baris per halaman). |
-| `admin.html` | **Petugas** (CRUD petugas, tombol `+ Tambah Petugas`, unggah **Foto Petugas** 256×256 px, multi-role `Operator`/`Admin`), **Jadwal & Matrik Piket** (kalender interaktif 2 petugas/hari, ekspor/impor `.xlsx`, penggantian petugas hari ini beserta alasan), **Pengingat WA Piket** (pengingat operator bertugas besok dari nomor WhatsApp Bisnis BPS Jaksel via WA Web/App, Meta Cloud API, atau Gateway Custom + riwayat log & template pesan), **Akses Penilaian Layanan**, **Rekap Petugas Terbaik** (penilaian bulanan lengkap dengan Podium Top 3, indeks kinerja berbobot, grafik perbandingan, dan ekspor CSV), **Database Pengunjung** (+ ekspor CSV), dan **Pengaturan Layar & Printer**. |
+| `admin.html` | **Petugas** (CRUD petugas, tombol `+ Tambah Petugas`, unggah **Foto Petugas** 256×256 px, multi-role `Operator`/`Admin`), **Jadwal & Matrik Piket** (kalender interaktif 2 petugas/hari, ekspor/impor `.xlsx`, penggantian petugas hari ini beserta alasan), **Automasi WA Chatbot** (pengingat H-1 otomatis, follow-up belum konfirmasi, webhook dua arah `HADIR`/`IZIN`/`JADWAL`/`HARI INI`, monitor & simulator chat, serta log pengiriman dari WhatsApp Bisnis BPS Jaksel), **Akses Penilaian Layanan**, **Rekap Petugas Terbaik** (penilaian bulanan lengkap dengan Podium Top 3, indeks kinerja berbobot, grafik perbandingan, dan ekspor CSV), **Database Pengunjung** (+ ekspor CSV), dan **Pengaturan Layar & Printer**. |
 
 ---
 
@@ -83,7 +83,25 @@ Akses aplikasi melalui browser:
 
 ---
 
-## 6. Panduan Singkat Deploy ke Server Hosting
+## 6. Deploy Gratis di Vercel (`*.vercel.app`)
+
+Project ini sudah dilengkapi konfigurasi siap pakai untuk **Vercel Hobby (Gratis)**:
+- `vercel.json` — mengarahkan `/api/*` ke serverless Python (`api/index.py`) dan menyiapkan **Vercel Cron** harian pukul `09:00 UTC` (`16:00 WIB`) ke `/api/cron/wa-reminder`.
+- `api/index.py` — entrypoint Python Serverless Function dengan zona waktu otomatis **WIB (`UTC+7`)** dan penyimpanan SQLite sementara di `/tmp/pasti_jaksel_data`.
+- `.vercelignore` — menjaga bundle deploy tetap ringan.
+
+**Langkah Deploy Gratis di Vercel:**
+1. Buka **https://vercel.com/new** dan login dengan akun GitHub `dimasfuu`.
+2. Import repository **`dimasfuu/PASTI-JAKSEL-V.2.0`** (Framework Preset: *Other*, Root Directory: `./`).
+3. Klik **Deploy**. Setelah domain `https://<nama-app>.vercel.app` aktif:
+   - Masuk ke **Admin -> Pengaturan Layar & Printer -> Link Dasar QR Code**, isi dengan URL Vercel Anda, lalu klik **Simpan Link QR**.
+   - *(Opsional untuk Automasi WA Chatbot API)*: Set environment variable `CRON_SECRET` di Vercel Project Settings dan arahkan Webhook Meta Cloud API / Gateway ke `https://<nama-app>.vercel.app/api/wa-bot/webhook`.
+
+> **Catatan Penting Penyimpanan Gratis Vercel:** Pada paket Serverless Vercel, SQLite disimpan di `/tmp` yang bersifat sementara (*ephemeral* — akan direset kembali ke data awal saat cold start/redeploy). Untuk penggunaan demo, uji coba, dan presentasi online gratis, ini sudah langsung siap pakai. Untuk penyimpanan permanen jangka panjang, gunakan VPS Linux (`Dockerfile` / `systemd`) atau hubungkan database cloud persisten (seperti Supabase Postgres).
+
+---
+
+## 7. Panduan Alternatif Deploy Server / VPS
 
 Aplikasi membutuhkan lingkungan **Python 3** dengan penyimpanan persisten (VPS Linux, Railway/Render dengan Persistent Volume, atau Docker):
 

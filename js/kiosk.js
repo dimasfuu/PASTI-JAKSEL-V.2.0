@@ -129,7 +129,7 @@
     return [
       '<div class="thermal-logo">' + Brand.BPS_LOGO_MONO_SVG + "</div>",
       '<div class="thermal-title">PASTI JAKSEL</div>',
-      '<div class="thermal-sub">Pelayanan Anjungan Statistik Terpadu<br>BPS Kota Administrasi Jakarta Selatan</div>',
+      '<div class="thermal-sub">Pelayanan Anjungan Statistik Terpadu Informatif<br>BPS Jakarta Selatan</div>',
       '<div class="thermal-divider"></div>',
       '<div class="thermal-label">Nomor Antrian Anda</div>',
       '<div class="thermal-number">' + ticket.code + "</div>",

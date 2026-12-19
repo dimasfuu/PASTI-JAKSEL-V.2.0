@@ -77,9 +77,8 @@
       '  <div class="brand-title-line">',
       '    <span class="brand-code">PASTI JAKSEL</span>',
       '    <span class="brand-dash">-</span>',
-      '    <span class="brand-full">PELAYANAN ANJUNGAN STATISTIK TERPADU BPS JAKARTA SELATAN</span>',
+      '    <span class="brand-full">PELAYANAN ANJUNGAN STATISTIK TERPADU INFORMATIF-BPS JAKARTA SELATAN</span>',
       '  </div>',
-      '  <div class="brand-sub">Badan Pusat Statistik Kota Administrasi Jakarta Selatan</div>',
       '</div>'
     ].join("\n");
 

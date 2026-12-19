@@ -644,6 +644,24 @@
     getMonthlyBestOfficers: function (monthStr) {
       var qs = monthStr ? "?month=" + encodeURIComponent(monthStr) : "";
       return apiFetch("/api/ratings/monthly-recap" + qs);
+    },
+    getWaBotStatus: function (dateStr) {
+      var qs = dateStr ? "?date=" + encodeURIComponent(dateStr) : "";
+      return apiFetch("/api/wa-bot/status" + qs);
+    },
+    runWaBotAutomation: function (payload) {
+      return apiFetch("/api/wa-bot/run-automation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload || {})
+      });
+    },
+    sendWaBotWebhookSim: function (payload) {
+      return apiFetch("/api/wa-bot/webhook", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload || {})
+      });
     }
   };
 
